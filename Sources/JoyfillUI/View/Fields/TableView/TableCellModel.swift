@@ -21,7 +21,7 @@ struct TableCellModel: Identifiable, Equatable, Hashable {
     let rowID: String
     var timezoneId: String?
     var data: CellDataModel
-    weak var documentEditor: DocumentEditor?
+    let documentEditor: DocumentEditor?
     var fieldIdentifier: FieldIdentifier
     let viewMode: TableViewMode
     let editMode: Mode
