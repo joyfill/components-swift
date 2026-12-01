@@ -1686,7 +1686,11 @@ class CollectionViewModel: ObservableObject, TableDataViewModelProtocol {
                                    rowType: .row(index: rowIndex),
                                    schemaKey: rootSchemaKey)
                 addNewRowInMap(newRowID: newRowID, schemaID: rootSchemaKey)
-                reIndexingRows(rowDataModel: tableDataModel.filteredcellModels[insertAtIndex])
+                // Row may be appended past insertAtIndex; reindex the actual last row instead of crashing.
+                let reindexAt = min(insertAtIndex, tableDataModel.filteredcellModels.count - 1)
+                if tableDataModel.filteredcellModels.indices.contains(reindexAt) {
+                    reIndexingRows(rowDataModel: tableDataModel.filteredcellModels[reindexAt])
+                }
             }
 //            sortRowsIfNeeded()
         }
