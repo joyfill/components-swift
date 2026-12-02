@@ -2261,7 +2261,7 @@ extension CollectionViewModel: DocumentEditorDelegate {
     func applyRowEditChanges(change: Change) {
         guard let rowID = change.change?["rowId"] as? String,
               let existingRow = rowToValueElementMap[rowID] else {
-            Log("RowID not found or no cached ValueElement", type: .error)
+            Log("RowID not found or no cached ValueElement", type: .warning)
             return
         }
         let associatedSchemaID: String = (change.change?["schemaId"] as? String) ?? ""
