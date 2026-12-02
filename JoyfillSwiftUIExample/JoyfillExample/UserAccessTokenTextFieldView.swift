@@ -516,6 +516,7 @@ struct OptionSelectionView: View {
         case metadataChangeAPIDemo
         case decoratorAPIDemo
         case decoratorRowUpdateDemo
+        case crossPageDecoratorDemo
         case simpleForm
         case simpleNavigationTest
         case footerExample
@@ -558,6 +559,8 @@ struct OptionSelectionView: View {
                 return "Decorator API Demo"
             case .decoratorRowUpdateDemo:
                 return "Decorator → Row Change"
+            case .crossPageDecoratorDemo:
+                return "Decorator → Page 8 Row"
             case .simpleForm:
                 return "Simple example Form"
             case .simpleNavigationTest:
@@ -605,6 +608,8 @@ struct OptionSelectionView: View {
                 return "Add, remove and update decorators on any field at runtime"
             case .decoratorRowUpdateDemo:
                 return "Tap a column decorator in an open row, set its dropdown via the Change API, and watch the UI update"
+            case .crossPageDecoratorDemo:
+                return "Tap a decorator on Page 1 and add a new row to Page 8's Collection field via the Change API (cross-page)"
             case .simpleForm:
                 return "Simple example Form"
             case .simpleNavigationTest:
@@ -652,6 +657,8 @@ struct OptionSelectionView: View {
                 return "paintbrush.pointed.fill"
             case .decoratorRowUpdateDemo:
                 return "arrow.triangle.2.circlepath"
+            case .crossPageDecoratorDemo:
+                return "arrow.uturn.forward.square"
             case .simpleForm:
                 return "slider.horizontal.3"
             case .simpleNavigationTest:
@@ -699,6 +706,8 @@ struct OptionSelectionView: View {
                 return .blue
             case .decoratorRowUpdateDemo:
                 return .purple
+            case .crossPageDecoratorDemo:
+                return .teal
             case .simpleForm:
                 return .blue
             case .simpleNavigationTest:
@@ -854,6 +863,8 @@ struct OptionSelectionView: View {
             DecoratorAPIDemoView()
         case .decoratorRowUpdateDemo:
             DecoratorRowUpdateDemoView()
+        case .crossPageDecoratorDemo:
+            CrossPageDecoratorDemoView()
         case .simpleForm:
             SimpleFormExampleView()
         case .simpleNavigationTest:
