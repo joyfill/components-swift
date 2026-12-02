@@ -97,17 +97,21 @@ struct HeavyFormsListView: View {
 }
 
 /// Loads the selected JSON into a `DocumentEditor` and renders the form.
-struct HeavyFormDetailView: View, FormChangeEvent {
+///
+/// The editor and its change-event handler live in `HeavyFormBox`, not in this
+/// view. If the view were the `FormChangeEvent` (`events: self`), the editor —
+/// which stores `events` strongly — would retain the view's `@State`, which in
+/// turn holds the editor: a cycle that keeps the heavy document alive after the
+/// screen is dismissed. The box owns the editor strongly and uses a separate,
+/// stateless handler, so dismissal releases everything.
+struct HeavyFormDetailView: View {
     let sample: HeavyFormSample
-    private let imagePicker = ImagePicker()
-
-    @State private var documentEditor: DocumentEditor?
-    @State private var isLoading: Bool = true
+    @StateObject private var box = HeavyFormBox()
 
     var body: some View {
         Group {
-            if let documentEditor = documentEditor, !isLoading {
-                Form(documentEditor: documentEditor)
+            if let editor = box.editor, !box.isLoading {
+                Form(documentEditor: editor)
             } else {
                 ProgressView("Loading \(sample.title)…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -115,20 +119,30 @@ struct HeavyFormDetailView: View, FormChangeEvent {
         }
         .navigationTitle(sample.title)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear(perform: loadDocumentIfNeeded)
+        .onAppear { box.load(sample) }
     }
+}
 
-    private func loadDocumentIfNeeded() {
-        guard documentEditor == nil else { return }
+/// Owns the editor and a standalone event handler for one heavy-form screen.
+private final class HeavyFormBox: ObservableObject {
+    @Published var editor: DocumentEditor?
+    @Published var isLoading: Bool = true
+
+    // Standalone handler — holds no reference back to the editor or the view.
+    private let handler = HeavyFormEventHandler()
+
+    func load(_ sample: HeavyFormSample) {
+        guard editor == nil else { return }
         isLoading = true
+        let handler = self.handler
         // Build the document and editor off the main thread so the heavy JSON
         // parse doesn't hitch the UI during the push animation.
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let document = sampleJSONDocument(fileName: sample.fileName)
             let editor = DocumentEditor(
                 document: document,
                 config: DocumentEditorConfig(
-                    events: self,
+                    events: handler,
                     license: licenseKey,
                     validateSchema: false,
                     page: PageConfig(enableDuplicates: true, enableDeletes: true),
@@ -136,13 +150,17 @@ struct HeavyFormDetailView: View, FormChangeEvent {
                 )
             )
             DispatchQueue.main.async {
-                self.documentEditor = editor
-                self.isLoading = false
+                self?.editor = editor
+                self?.isLoading = false
             }
         }
     }
+}
 
-    // MARK: - FormChangeEvent
+/// Stateless `FormChangeEvent` sink; keeps no reference to the editor or view.
+private final class HeavyFormEventHandler: FormChangeEvent {
+    private let imagePicker = ImagePicker()
+
     func onChange(changes: [Change], document: JoyDoc) { }
     func onFocus(event: Event) { }
     func onBlur(event: Event) { }
