@@ -201,12 +201,20 @@ private final class CrossPageDecoratorHandler: FormChangeEvent {
     /// `landed` on success, or an honest "not applied" note when the SDK
     /// dropped it because Page 8 has no live view model.
     private func verify(_ editor: DocumentEditor, _ route: Route, _ label: String,
-                        _ landed: String, _ applied: ([ValueElement]) -> Bool) {
-        let fresh = resolveTarget(editor: editor, fieldType: route.targetType)?.rows ?? []
-        if applied(fresh) {
-            report("P8 \(label) → \(landed)")
-        } else {
-            report("P8 \(label) → not applied — open Page 8 once so its view model is live")
+                        _ landed: String, _ applied: @escaping ([ValueElement]) -> Bool) {
+        // The SDK applies row updates on a later main-queue pass
+        // (`DispatchQueue.main.async`), so the change isn't live yet when this
+        // runs. Read back on the next main pass, after that batch has drained;
+        // reading synchronously here would check the old values and report a
+        // false "not applied" for edits that actually succeeded.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let fresh = self.resolveTarget(editor: editor, fieldType: route.targetType)?.rows ?? []
+            if applied(fresh) {
+                self.report("P8 \(label) → \(landed)")
+            } else {
+                self.report("P8 \(label) → not applied — open Page 8 once so its view model is live")
+            }
         }
     }
 
