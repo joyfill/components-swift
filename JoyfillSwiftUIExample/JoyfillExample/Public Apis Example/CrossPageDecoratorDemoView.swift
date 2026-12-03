@@ -145,38 +145,74 @@ private final class CrossPageDecoratorHandler: FormChangeEvent {
         let rows = t.rows
         let label = "\(t.fieldType == .table ? "table" : "collection")"
 
+        // Each op applies the change, then re-reads Page 8's rows and reports
+        // only what actually landed. When Page 8 has no live view model, a
+        // collection row update/delete is silently dropped by the SDK, so we
+        // say so instead of claiming a success that never happened.
         switch op {
         case .add:
-            apply([makeCreate(t, index: rows.count, tag: "add #\(opCount)")])
-            report("P8 \(label) → added row at index \(rows.count)")
+            let tag = "add #\(opCount)"
+            apply([makeCreate(t, index: rows.count, tag: tag)])
+            verify(editor, route, label, "added row at index \(rows.count)") {
+                self.anyCell($0, contains: tag)
+            }
 
         case .insertBelow:
             guard !rows.isEmpty else { return reportEmpty(label) }
-            apply([makeCreate(t, index: 1, tag: "insert #\(opCount)")])
-            report("P8 \(label) → inserted row below row 1")
+            let tag = "insert #\(opCount)"
+            apply([makeCreate(t, index: 1, tag: tag)])
+            verify(editor, route, label, "inserted row below row 1") {
+                self.anyCell($0, contains: tag)
+            }
 
         case .edit:
             guard let id = rows.first?.id else { return reportEmpty(label) }
-            apply([makeUpdate(t, rowID: id, tag: "edit #\(opCount)")])
-            report("P8 \(label) → edited first row")
+            let tag = "edit #\(opCount)"
+            apply([makeUpdate(t, rowID: id, tag: tag)])
+            verify(editor, route, label, "edited first row") {
+                self.anyCell($0, contains: tag)
+            }
 
         case .delete:
             guard let id = rows.last?.id else { return reportEmpty(label) }
             apply([makeDelete(t, rowID: id)])
-            report("P8 \(label) → deleted last row")
+            verify(editor, route, label, "deleted last row") { fresh in
+                !fresh.contains { $0.id == id }
+            }
 
         case .bulkEdit:
             guard !rows.isEmpty else { return reportEmpty(label) }
-            let changes = rows.compactMap { $0.id }.map { makeUpdate(t, rowID: $0, tag: "bulk #\(opCount)") }
+            let tag = "bulk #\(opCount)"
+            let changes = rows.compactMap { $0.id }.map { makeUpdate(t, rowID: $0, tag: tag) }
             apply(changes)
-            report("P8 \(label) → bulk-edited \(changes.count) rows")
+            verify(editor, route, label, "bulk-edited \(changes.count) rows") {
+                self.anyCell($0, contains: tag)
+            }
 
         case .bulkDelete:
             guard !rows.isEmpty else { return reportEmpty(label) }
             let changes = rows.compactMap { $0.id }.map { makeDelete(t, rowID: $0) }
             apply(changes)
-            report("P8 \(label) → bulk-deleted \(changes.count) rows")
+            verify(editor, route, label, "bulk-deleted \(changes.count) rows") { $0.isEmpty }
         }
+    }
+
+    /// Re-reads Page 8's rows after a change and reports the real outcome:
+    /// `landed` on success, or an honest "not applied" note when the SDK
+    /// dropped it because Page 8 has no live view model.
+    private func verify(_ editor: DocumentEditor, _ route: Route, _ label: String,
+                        _ landed: String, _ applied: ([ValueElement]) -> Bool) {
+        let fresh = resolveTarget(editor: editor, fieldType: route.targetType)?.rows ?? []
+        if applied(fresh) {
+            report("P8 \(label) → \(landed)")
+        } else {
+            report("P8 \(label) → not applied — open Page 8 once so its view model is live")
+        }
+    }
+
+    /// True if any cell in any row contains the unique tag just written.
+    private func anyCell(_ rows: [ValueElement], contains tag: String) -> Bool {
+        rows.contains { ($0.cells ?? [:]).values.contains { ($0.text ?? "").contains(tag) } }
     }
 
     private static func parse(_ action: String) -> (Op, Route)? {
