@@ -16,6 +16,9 @@ import JoyfillModel
 
 final class DocumentEditorChangeHandlerMetadataTests: XCTestCase {
 
+    /// Keeps helper-built view models alive and registered so `editor.change(...)` routes to a live one (`[weak self]` cells).
+    private var retainedViewModels: [CollectionViewModel] = []
+
     private let fileID = "685750ef698da1ab427761ba"
     private let pageID = "685750efeb612f4fac5819dd"
     private let tableFieldID = "685750f0489567f18eb8a9ec"
@@ -54,7 +57,9 @@ final class DocumentEditorChangeHandlerMetadataTests: XCTestCase {
             fieldIdentifier: FieldIdentifier(fieldID: collectionFieldID, pageID: pageID, fileID: fileID)
         )
         guard let tableDataModel else { fatalError("TableViewModel not found") }
-        return CollectionViewModel(tableDataModel: tableDataModel)
+        let viewModel = CollectionViewModel(tableDataModel: tableDataModel)
+        retainedViewModels.append(viewModel)
+        return viewModel
     }
 
     // MARK: - Apply field metadata from change API (handleFieldUpdate)

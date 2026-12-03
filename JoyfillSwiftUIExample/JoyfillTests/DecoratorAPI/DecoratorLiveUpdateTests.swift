@@ -22,6 +22,9 @@ import JoyfillModel
 
 final class DecoratorLiveUpdateTests: XCTestCase {
 
+    /// Keeps helper-built view models alive and registered so decorator changes reach a live one (`[weak self]` cells).
+    private var retainedViewModels: [AnyObject] = []
+
     // MARK: - Helpers
 
     private func waitForMainQueueToDrain() {
@@ -54,7 +57,9 @@ final class DecoratorLiveUpdateTests: XCTestCase {
                                              pageID: ChangerHandlerSample.pageID,
                                              fileID: ChangerHandlerSample.fileID)
         )
-        return TableViewModel(tableDataModel: model!)
+        let viewModel = TableViewModel(tableDataModel: model!)
+        retainedViewModels.append(viewModel)
+        return viewModel
     }
 
     private func makeCollectionViewModel(editor: DocumentEditor) -> CollectionViewModel {
@@ -71,7 +76,9 @@ final class DecoratorLiveUpdateTests: XCTestCase {
                                              pageID: ChangerHandlerSample.pageID,
                                              fileID: ChangerHandlerSample.fileID)
         )
-        return CollectionViewModel(tableDataModel: model!)
+        let viewModel = CollectionViewModel(tableDataModel: model!)
+        retainedViewModels.append(viewModel)
+        return viewModel
     }
 
     // MARK: - TableViewModel — common rows / common columns (cache-backed)

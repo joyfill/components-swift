@@ -507,6 +507,7 @@ struct OptionSelectionView: View {
         case allFormulaJSONs
         case formulaFunctionTests
         case tenKRowsCollection
+        case heavyFormsList
         case schemaValidationExampleView
         case oChangeHandlerTest
         case manipulateDataOnChangeView
@@ -515,6 +516,7 @@ struct OptionSelectionView: View {
         case metadataChangeAPIDemo
         case decoratorAPIDemo
         case decoratorRowUpdateDemo
+        case crossPageDecoratorDemo
         case simpleForm
         case simpleNavigationTest
         case footerExample
@@ -539,6 +541,8 @@ struct OptionSelectionView: View {
                 return "Formula Function Tests"
             case .tenKRowsCollection:
                 return "10k Rows Collection"
+            case .heavyFormsList:
+                return "Heavy Forms"
             case .schemaValidationExampleView:
                 return "Schema Validation"
             case .manipulateDataOnChangeView:
@@ -555,6 +559,8 @@ struct OptionSelectionView: View {
                 return "Decorator API Demo"
             case .decoratorRowUpdateDemo:
                 return "Decorator → Row Change"
+            case .crossPageDecoratorDemo:
+                return "Decorator → Page 8 Row"
             case .simpleForm:
                 return "Simple example Form"
             case .simpleNavigationTest:
@@ -584,6 +590,8 @@ struct OptionSelectionView: View {
                 return "Test individual formula functions (if, sum, etc.)"
             case .tenKRowsCollection:
                 return "Open heavy sample JSON with 10k rows to stress test"
+            case .heavyFormsList:
+                return "Browse a list of heavy sample JSONs and tap one to open its form"
             case .schemaValidationExampleView:
                 return "Test schema validation and error handling features"
             case .manipulateDataOnChangeView:
@@ -600,6 +608,8 @@ struct OptionSelectionView: View {
                 return "Add, remove and update decorators on any field at runtime"
             case .decoratorRowUpdateDemo:
                 return "Tap a column decorator in an open row, set its dropdown via the Change API, and watch the UI update"
+            case .crossPageDecoratorDemo:
+                return "Tap a decorator on Page 1 and add a new row to Page 8's Collection field via the Change API (cross-page)"
             case .simpleForm:
                 return "Simple example Form"
             case .simpleNavigationTest:
@@ -629,6 +639,8 @@ struct OptionSelectionView: View {
                 return "f.cursive"
             case .tenKRowsCollection:
                 return "square.grid.3x3"
+            case .heavyFormsList:
+                return "square.stack.3d.up.fill"
             case .schemaValidationExampleView:
                 return "checkmark.seal.fill"
             case .manipulateDataOnChangeView:
@@ -645,6 +657,8 @@ struct OptionSelectionView: View {
                 return "paintbrush.pointed.fill"
             case .decoratorRowUpdateDemo:
                 return "arrow.triangle.2.circlepath"
+            case .crossPageDecoratorDemo:
+                return "arrow.uturn.forward.square"
             case .simpleForm:
                 return "slider.horizontal.3"
             case .simpleNavigationTest:
@@ -680,6 +694,8 @@ struct OptionSelectionView: View {
                 return .teal
             case .tenKRowsCollection:
                 return .green
+            case .heavyFormsList:
+                return .purple
             case .createRowUISample:
                 return .red
             case .failureCaptureDemo:
@@ -690,6 +706,8 @@ struct OptionSelectionView: View {
                 return .blue
             case .decoratorRowUpdateDemo:
                 return .purple
+            case .crossPageDecoratorDemo:
+                return .teal
             case .simpleForm:
                 return .blue
             case .simpleNavigationTest:
@@ -845,6 +863,8 @@ struct OptionSelectionView: View {
             DecoratorAPIDemoView()
         case .decoratorRowUpdateDemo:
             DecoratorRowUpdateDemoView()
+        case .crossPageDecoratorDemo:
+            CrossPageDecoratorDemoView()
         case .simpleForm:
             SimpleFormExampleView()
         case .simpleNavigationTest:
@@ -859,6 +879,8 @@ struct OptionSelectionView: View {
             FormulaFunctionTestsView()
         case .some(.tenKRowsCollection):
             AllSampleJSONs(initialFileName: "10kRowsCollection", lockToFileName: true)
+        case .some(.heavyFormsList):
+            HeavyFormsListView()
         }
     }
 }

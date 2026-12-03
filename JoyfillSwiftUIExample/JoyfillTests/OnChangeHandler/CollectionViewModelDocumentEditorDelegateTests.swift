@@ -13,6 +13,9 @@ import JoyfillModel
 
 final class CollectionViewModelDocumentEditorDelegateTests: XCTestCase {
     
+    /// Keeps helper-built view models alive and registered so `editor.change(...)` routes to a live one (`[weak self]` cells).
+    private var retainedViewModels: [CollectionViewModel] = []
+
     private let fileID = "685750ef698da1ab427761ba"
     private let pageID = "685750efeb612f4fac5819dd"
     private let tableFieldID = "6857510fbfed1553e168161b"
@@ -33,7 +36,9 @@ final class CollectionViewModelDocumentEditorDelegateTests: XCTestCase {
             fieldIdentifier: FieldIdentifier(fieldID: tableFieldID, pageID: pageID, fileID: fileID)
         )
         guard let tableDataModel else { fatalError("TableViewModel not found") }
-        return CollectionViewModel(tableDataModel: tableDataModel)
+        let viewModel = CollectionViewModel(tableDataModel: tableDataModel)
+        retainedViewModels.append(viewModel)
+        return viewModel
     }
     
     func waitForMainQueueToDrain(file: StaticString = #filePath, line: UInt = #line) {
