@@ -281,12 +281,14 @@ public struct DateFunctions {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let numericWeekday = calendar.component(.weekday, from: date) - 1
+        // ICU's `a` always renders uppercase, so resolve the meridiem here for the cased `A`/`a` tokens.
+        let isPM = calendar.component(.hour, from: date) >= 12
 
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = timeZone
-        formatter.dateFormat = momentToICUFormat(momentFormat, numericWeekday: numericWeekday)
+        formatter.dateFormat = momentToICUFormat(momentFormat, numericWeekday: numericWeekday, isPM: isPM)
 
         return .success(.string(formatter.string(from: date)))
     }
@@ -297,7 +299,7 @@ public struct DateFunctions {
     /// become ICU quoted literals. Any other non-token letter is also escaped so it
     /// prints verbatim instead of being read as an ICU pattern letter.
     /// `numericWeekday` is the date's 0-based day of week (0=Sunday), inlined for `d`.
-    static func momentToICUFormat(_ format: String, numericWeekday: Int = 0) -> String {
+    static func momentToICUFormat(_ format: String, numericWeekday: Int = 0, isPM: Bool = false) -> String {
         var result = ""
         // Pending literal text, flushed as ONE quoted span so adjacent fragments don't each
         // get their own quotes (ICU reads the resulting `''` as a literal apostrophe).
@@ -334,7 +336,7 @@ public struct DateFunctions {
                 while index + length < chars.count && chars[index + length] == char {
                     length += 1
                 }
-                result += icuToken(for: char, length: length, numericWeekday: numericWeekday)
+                result += icuToken(for: char, length: length, numericWeekday: numericWeekday, isPM: isPM)
                 index += length
                 continue
             }
@@ -356,7 +358,7 @@ public struct DateFunctions {
         return result
     }
 
-    private static func icuToken(for char: Character, length: Int, numericWeekday: Int) -> String {
+    private static func icuToken(for char: Character, length: Int, numericWeekday: Int, isPM: Bool) -> String {
         func run(_ token: Character) -> String { String(repeating: token, count: length) }
         switch char {
         case "Y": return length >= 3 ? "yyyy" : "yy"          // year
@@ -374,7 +376,8 @@ public struct DateFunctions {
         case "m": return run("m")                              // minute
         case "s": return run("s")                              // second
         case "S": return run("S")                              // fractional second
-        case "a", "A": return "a"                              // AM/PM (ICU renders uppercase)
+        case "A": return "'" + (isPM ? "PM" : "AM") + "'"
+        case "a": return "'" + (isPM ? "pm" : "am") + "'"
         case "Z": return length >= 2 ? "xx" : "xxx"            // offset: ZZ=+0000, Z=+00:00
         default: return run(char)
         }
