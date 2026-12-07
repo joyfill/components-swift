@@ -1899,6 +1899,31 @@ class WisdomTests: XCTestCase {
         XCTAssertEqual(editor.value(ofFieldWithIdentifier: "fdAdjacentResult")?.text,    "AB 14:05",  "adjacent [A][B] literals join, not A'B")
     }
 
+    /// DayJS `A` is the uppercase meridiem (AM/PM) and `a` is lowercase (am/pm), matching
+    /// the JS/Kotlin SDKs. ICU's `a` token always renders uppercase, so the two cases are
+    /// resolved explicitly (NO-1607 parity).
+    func testFormatDateMeridiemCase() {
+        let pm = "1773583509000" // 2026-03-15 14:05:09 UTC (PM)
+        let am = "1773540309000" // 2026-03-15 02:05:09 UTC (AM)
+        let document = JoyDoc.addDocument()
+            .addFormula(id: "fdMixed",   formula: "formatDate(\(pm), \"h:mm A a\", \"UTC\")")
+            .addFormula(id: "fdUpperPM", formula: "formatDate(\(pm), \"A\", \"UTC\")")
+            .addFormula(id: "fdLowerPM", formula: "formatDate(\(pm), \"a\", \"UTC\")")
+            .addFormula(id: "fdUpperAM", formula: "formatDate(\(am), \"A\", \"UTC\")")
+            .addFormula(id: "fdLowerAM", formula: "formatDate(\(am), \"a\", \"UTC\")")
+            .addTextField(identifier: "fdMixedResult",   formulaRef: "fdMixed",   value: "")
+            .addTextField(identifier: "fdUpperPMResult", formulaRef: "fdUpperPM", value: "")
+            .addTextField(identifier: "fdLowerPMResult", formulaRef: "fdLowerPM", value: "")
+            .addTextField(identifier: "fdUpperAMResult", formulaRef: "fdUpperAM", value: "")
+            .addTextField(identifier: "fdLowerAMResult", formulaRef: "fdLowerAM", value: "")
+        let editor = documentEditor(document: document)
+        XCTAssertEqual(editor.value(ofFieldWithIdentifier: "fdMixedResult")?.text,   "2:05 PM pm", "A=PM (uppercase), a=pm (lowercase)")
+        XCTAssertEqual(editor.value(ofFieldWithIdentifier: "fdUpperPMResult")?.text, "PM")
+        XCTAssertEqual(editor.value(ofFieldWithIdentifier: "fdLowerPMResult")?.text, "pm")
+        XCTAssertEqual(editor.value(ofFieldWithIdentifier: "fdUpperAMResult")?.text, "AM")
+        XCTAssertEqual(editor.value(ofFieldWithIdentifier: "fdLowerAMResult")?.text, "am")
+    }
+
     /// Numbers are UTC epoch milliseconds — small numbers are no longer read as seconds.
     func testDateInputNormalizationIsMilliseconds() {
         let document = JoyDoc.addDocument()
