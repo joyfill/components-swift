@@ -465,6 +465,15 @@ class ConditionalLogicHandler {
         return shouldShowItem(model: model, lastHiddenState: column.hidden)
     }
 
+    /// Whether a column is hidden by `hidden`/column `logic` for duplicate-clearing, ignoring `hiddenViews`.
+    func isColumnHiddenForDuplicate(column: FieldTableColumn) -> Bool {
+        let model = conditionalLogicModel(column: column)
+        guard let model = model else {
+            return column.hidden ?? false
+        }
+        return !shouldShowItem(model: model, lastHiddenState: column.hidden)
+    }
+
     private func shouldShowItem(model: ConditionalLogicModel, lastHiddenState: Bool?) -> Bool {
         guard let logic = model.logic else {
             return !(lastHiddenState ?? false)
