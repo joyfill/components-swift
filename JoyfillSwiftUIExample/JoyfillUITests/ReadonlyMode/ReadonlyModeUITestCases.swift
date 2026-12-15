@@ -58,20 +58,49 @@ final class ReadonlyModeUITestCases: JoyfillUITestsBaseClass {
         Thread.sleep(forTimeInterval: 0.3)
     }
     
+    // MARK: - Ellipsis-menu helpers
+
+    /// A copyable page now exposes Duplicate (and Rename/Delete) through an ellipsis actions menu
+    /// rather than a direct duplicate button, so these fill-mode tests assert/drive that menu.
+    private func pageActionMenus() -> XCUIElementQuery {
+        return app.buttons.matching(identifier: "PageActionsMenuIdentifier")
+    }
+
+    /// A SwiftUI Menu item renders inside a popover collection view; prefer that scope.
+    private func menuItemButton(_ identifier: String, timeout: TimeInterval = 3) -> XCUIElement {
+        let inCollection = app.collectionViews.buttons[identifier]
+        if inCollection.waitForExistence(timeout: timeout) { return inCollection }
+        return app.buttons[identifier]
+    }
+
+    /// Opens the actions menu for the page at `index`, taps Duplicate, and saves the name popup.
+    private func duplicatePageViaMenu(at index: Int) {
+        let menu = pageActionMenus().element(boundBy: index)
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "Actions menu at \(index) should exist in fill mode")
+        menu.tap()
+        let duplicateItem = menuItemButton("PageDuplicateIdentifier")
+        XCTAssertTrue(duplicateItem.waitForExistence(timeout: 3), "Duplicate item should appear in the menu")
+        duplicateItem.tap()
+        let nameField = app.textFields["PageNameTextFieldIdentifier"]
+        if nameField.waitForExistence(timeout: 2), app.keyboards.element.exists { nameField.typeText("\n") }
+        let save = app.buttons["PageNameSaveIdentifier"]
+        XCTAssertTrue(save.waitForExistence(timeout: 3), "Name popup Save should appear")
+        save.tap()
+    }
+
     // MARK: - Test Cases
     
-    /// Test that duplicate page button is visible in fill mode
+    /// Test that the page actions menu (holding Duplicate) is visible in fill mode
     func testDuplicateButtonVisibleInFillMode() throws {
         openPageNavigationSheet()
-        
-        let duplicateButtons = getDuplicatePageButtons()
-        let duplicateButtonCount = duplicateButtons.count
-                
-        XCTAssertTrue(duplicateButtonCount > 0, "Duplicate page buttons should be visible in fill mode")
-        
-        for i in 0..<min(duplicateButtonCount, 3) {
-            let button = duplicateButtons.element(boundBy: i)
-            XCTAssertTrue(button.exists, "Duplicate button at index \(i) should exist in fill mode")
+
+        let menus = pageActionMenus()
+        let menuCount = menus.count
+
+        XCTAssertTrue(menuCount > 0, "Page action menus (holding Duplicate) should be visible in fill mode")
+
+        for i in 0..<min(menuCount, 3) {
+            XCTAssertTrue(menus.element(boundBy: i).exists, "Actions menu at index \(i) should exist in fill mode")
         }
         
         closePageNavigationSheet()
@@ -79,15 +108,14 @@ final class ReadonlyModeUITestCases: JoyfillUITestsBaseClass {
     
     func testDuplicateButtonVisibilityInFillMode() throws {
         openPageNavigationSheet()
-        
-        let duplicateButtons = getDuplicatePageButtons()
-        let duplicateButtonCount = duplicateButtons.count
-                
-        XCTAssertTrue(duplicateButtonCount > 0, "Duplicate page buttons SHOULD be visible in fill mode")
-        
-        for i in 0..<min(duplicateButtonCount, 3) {
-            let button = duplicateButtons.element(boundBy: i)
-            XCTAssertTrue(button.exists, "Duplicate button at index \(i) should exist in fill mode")
+
+        let menus = pageActionMenus()
+        let menuCount = menus.count
+
+        XCTAssertTrue(menuCount > 0, "Page action menus (holding Duplicate) SHOULD be visible in fill mode")
+
+        for i in 0..<min(menuCount, 3) {
+            XCTAssertTrue(menus.element(boundBy: i).exists, "Actions menu at index \(i) should exist in fill mode")
         }
         
         closePageNavigationSheet()
@@ -99,11 +127,9 @@ final class ReadonlyModeUITestCases: JoyfillUITestsBaseClass {
         openPageNavigationSheet()
         let initialPageButtons = app.buttons.matching(identifier: "PageSelectionIdentifier")
         let initialPageCount = initialPageButtons.count
-        
-        let duplicateButtons = getDuplicatePageButtons()
-        XCTAssertTrue(duplicateButtons.element(boundBy: 0).exists, "First duplicate button should exist")
-        duplicateButtons.element(boundBy: 0).tap()
-        
+
+        duplicatePageViaMenu(at: 0)
+
         Thread.sleep(forTimeInterval: 0.5) // Allow page duplication to complete
         
         // Verify page was duplicated
@@ -119,18 +145,18 @@ final class ReadonlyModeUITestCases: JoyfillUITestsBaseClass {
         openPageNavigationSheet()
         
         let pageButtons = app.buttons.matching(identifier: "PageSelectionIdentifier")
-        let duplicateButtons = getDuplicatePageButtons()
         
+        let menus = pageActionMenus()
         let pageCount = pageButtons.count
-        let duplicateCount = duplicateButtons.count
-        
-        XCTAssertEqual(duplicateCount, pageCount, "Each page should have a duplicate button in fill mode")
-        
-        // Verify each duplicate button is accessible
-        for i in 0..<duplicateCount {
-            let button = duplicateButtons.element(boundBy: i)
-            XCTAssertTrue(button.exists, "Duplicate button \(i) should exist")
-            XCTAssertTrue(button.isHittable, "Duplicate button \(i) should be hittable")
+        let menuCount = menus.count
+
+        XCTAssertEqual(menuCount, pageCount, "Each copyable page should expose an actions menu (holding Duplicate) in fill mode")
+
+        // Verify each actions menu is accessible
+        for i in 0..<menuCount {
+            let menu = menus.element(boundBy: i)
+            XCTAssertTrue(menu.exists, "Actions menu \(i) should exist")
+            XCTAssertTrue(menu.isHittable, "Actions menu \(i) should be hittable")
         }
         
         closePageNavigationSheet()
@@ -138,18 +164,18 @@ final class ReadonlyModeUITestCases: JoyfillUITestsBaseClass {
     
     func testDuplicateButtonPropertiesInFillMode() throws {
         openPageNavigationSheet()
-        
-        let duplicateButtons = getDuplicatePageButtons()
-        
-        // Test first duplicate button properties
-        if duplicateButtons.count > 0 {
-            let firstButton = duplicateButtons.element(boundBy: 0)
-            
-            XCTAssertTrue(firstButton.exists, "First duplicate button should exist")
-            XCTAssertTrue(firstButton.isEnabled, "First duplicate button should be enabled")
-            XCTAssertTrue(firstButton.isHittable, "First duplicate button should be hittable")
+
+        let menus = pageActionMenus()
+
+        // Test first actions menu properties
+        if menus.count > 0 {
+            let firstMenu = menus.element(boundBy: 0)
+
+            XCTAssertTrue(firstMenu.exists, "First actions menu should exist")
+            XCTAssertTrue(firstMenu.isEnabled, "First actions menu should be enabled")
+            XCTAssertTrue(firstMenu.isHittable, "First actions menu should be hittable")
         } else {
-            XCTFail("No duplicate buttons found in fill mode")
+            XCTFail("No action menus found in fill mode")
         }
         
         closePageNavigationSheet()

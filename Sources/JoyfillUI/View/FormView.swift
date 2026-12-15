@@ -668,7 +668,8 @@ struct PageRowView: View {
         page.duplicateOffer != .hidden
     }
 
-    /// Rule 1: when a page can be copied, all actions live in one ellipsis menu to save title space.
+    /// Rule 1 : the ellipsis menu (Rename/Duplicate/Delete) shows wherever the copy option is
+    /// shown — i.e. a copyable page. Rename follows the copy option and is not gated on `deletable`.
     private var showsActionsMenu: Bool {
         documentEditor.isPageDuplicateEnabled && canDuplicate
     }
