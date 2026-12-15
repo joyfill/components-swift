@@ -339,21 +339,73 @@ final class PageDeletableCopyableUITests: JoyfillUITestsBaseClass {
         XCTFail("Could not find a cancel-style button on delete confirmation.", file: file, line: line)
     }
 
+    // MARK: - Ellipsis-menu + name-popup helpers
+
+    /// Copyable pages tuck Rename/Duplicate/Delete behind an ellipsis menu; open it before tapping an item.
+    /// Returns false when the row has no menu (a non-copyable page shows a direct delete icon instead).
+    @discardableResult
+    private func openRowActionsMenu(_ row: XCUIElement, timeout: TimeInterval = 3) -> Bool {
+        let menu = row.descendants(matching: .button).matching(identifier: "PageActionsMenuIdentifier").firstMatch
+        guard menu.waitForExistence(timeout: timeout) else { return false }
+        menu.tap()
+        return true
+    }
+
+    /// A SwiftUI Menu item renders inside a popover collection view. Prefer that scope so a menu
+    /// item (e.g. Delete) never collides with a same-identifier control elsewhere on screen — on
+    /// iPad the whole page list is visible, so a non-copyable page's direct Delete button coexists
+    /// with an open menu's Delete item, and an unscoped `app.buttons[id]` matches both.
+    private func menuItemButton(_ identifier: String, timeout: TimeInterval = 3) -> XCUIElement {
+        let inCollection = app.collectionViews.buttons[identifier]
+        if inCollection.waitForExistence(timeout: timeout) { return inCollection }
+        return app.buttons[identifier]
+    }
+
+    /// Opens the row's actions menu and taps Duplicate, landing on the name popup.
+    private func tapRowDuplicate(_ row: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(openRowActionsMenu(row), "Actions menu should open for a copyable page.", file: file, line: line)
+        let duplicateItem = menuItemButton("PageDuplicateIdentifier")
+        XCTAssertTrue(duplicateItem.waitForExistence(timeout: 3), "Duplicate item should appear in the menu.", file: file, line: line)
+        duplicateItem.tap()
+    }
+
+    /// Deletes a page. A copyable page deletes through its ellipsis menu; a non-copyable deletable
+    /// page shows a single direct delete button in the page list. The caller passes `copyable` from
+    /// the fixture rather than probing the row's subtree: on iPad the whole page list is on-screen
+    /// at once, and a descendant query on a row without its own menu can bleed into an adjacent
+    /// row's menu — which would silently delete the wrong page.
+    private func tapRowDelete(_ row: XCUIElement, copyable: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        if copyable {
+            XCTAssertTrue(openRowActionsMenu(row), "Actions menu should open for a copyable page.", file: file, line: line)
+            let deleteItem = menuItemButton("PageDeleteIdentifier")
+            XCTAssertTrue(deleteItem.waitForExistence(timeout: 3), "Delete item should appear in the menu.", file: file, line: line)
+            deleteItem.tap()
+            return
+        }
+        // Scope to the page-list scroll view: only a non-copyable deletable page renders a direct
+        // delete button there (a copyable page's delete lives in a popover), so this is unambiguous.
+        let direct = app.scrollViews["PageSelectionScrollViewIdentifier"].buttons["PageDeleteIdentifier"]
+        XCTAssertTrue(direct.waitForExistence(timeout: 3), "Direct delete button should exist in the page list.", file: file, line: line)
+        direct.tap()
+    }
+
+    /// The name popup auto-focuses its field; dismiss the keyboard so the save buttons are hittable on any device.
+    private func dismissPopupKeyboardIfNeeded() {
+        let nameField = app.textFields["PageNameTextFieldIdentifier"]
+        if nameField.waitForExistence(timeout: 2), app.keyboards.element.exists {
+            nameField.typeText("\n")
+        }
+    }
+
+    /// Taps the name popup's save button for the requested copy mode (name stays prefilled with the source name).
     private func chooseDuplicateModeOrFail(_ modeButtonTitle: String, file: StaticString = #filePath, line: UInt = #line) {
-        let duplicateAlert = app.alerts.firstMatch
-        XCTAssertTrue(duplicateAlert.waitForExistence(timeout: 3), "Duplicate mode dialog should appear.", file: file, line: line)
-
-        if duplicateAlert.buttons[modeButtonTitle].exists {
-            duplicateAlert.buttons[modeButtonTitle].tap()
-            return
-        }
-
-        if app.buttons[modeButtonTitle].exists {
-            app.buttons[modeButtonTitle].tap()
-            return
-        }
-
-        XCTFail("Could not find duplicate mode button '\(modeButtonTitle)'.", file: file, line: line)
+        dismissPopupKeyboardIfNeeded()
+        let identifier = (modeButtonTitle == "With Values")
+            ? "PageNameSaveWithValuesIdentifier"
+            : "PageNameSaveWithoutValuesIdentifier"
+        let saveButton = app.buttons[identifier]
+        XCTAssertTrue(saveButton.waitForExistence(timeout: 3), "Name popup '\(modeButtonTitle)' button should appear.", file: file, line: line)
+        saveButton.tap()
     }
 
     override func getJSONFileNameForTest() -> String {
@@ -384,7 +436,7 @@ final class PageDeletableCopyableUITests: JoyfillUITestsBaseClass {
 
         let pageRows = app.buttons.matching(identifier: "PageSelectionIdentifier")
         XCTAssertTrue(waitForPageRowsInSheet(timeout: 8), "Page rows should appear in the page sheet.")
-        var actualByName: [String: (hasDuplicate: Bool, hasDelete: Bool)] = [:]
+        var actualByName: [String: (hasMenu: Bool, hasDirectDelete: Bool)] = [:]
 
         for _ in 0..<(expectedPages.count * 8) {
             let rows = visibleRows(from: pageRows)
@@ -394,9 +446,11 @@ final class PageDeletableCopyableUITests: JoyfillUITestsBaseClass {
                     continue
                 }
 
-                let hasDuplicate = row.descendants(matching: .button).matching(identifier: "PageDuplicateIdentifier").count > 0
-                let hasDelete = row.descendants(matching: .button).matching(identifier: "PageDeleteIdentifier").count > 0
-                actualByName[matchingPageName] = (hasDuplicate, hasDelete)
+                // Copyable pages expose an ellipsis menu (holding Duplicate/Rename/Delete); a non-copyable
+                // but deletable page exposes a direct delete icon instead. Assert the row-level control per rule.
+                let hasMenu = row.descendants(matching: .button).matching(identifier: "PageActionsMenuIdentifier").count > 0
+                let hasDirectDelete = row.descendants(matching: .button).matching(identifier: "PageDeleteIdentifier").count > 0
+                actualByName[matchingPageName] = (hasMenu, hasDirectDelete)
             }
 
             if actualByName.count == expectedPages.count {
@@ -411,8 +465,9 @@ final class PageDeletableCopyableUITests: JoyfillUITestsBaseClass {
 
         for expected in expectedPages {
             guard let actual = actualByName[expected.name] else { continue }
-            XCTAssertEqual(actual.hasDuplicate, expected.canDuplicate, "Duplicate button mismatch for \(expected.name)")
-            XCTAssertEqual(actual.hasDelete, expected.isDeletable, "Delete button mismatch for \(expected.name)")
+            // Rule 1: copyable → ellipsis menu. Rule 2: not copyable but deletable → direct delete icon.
+            XCTAssertEqual(actual.hasMenu, expected.canDuplicate, "Actions menu presence mismatch for \(expected.name)")
+            XCTAssertEqual(actual.hasDirectDelete, expected.isDeletable && !expected.canDuplicate, "Direct delete icon mismatch for \(expected.name)")
         }
     }
 
@@ -444,9 +499,7 @@ final class PageDeletableCopyableUITests: JoyfillUITestsBaseClass {
             return
         }
 
-        let deleteButton = rowToDelete.descendants(matching: .button).matching(identifier: "PageDeleteIdentifier").firstMatch
-        XCTAssertTrue(deleteButton.exists, "Delete button should exist for deletable page '\(pageToDelete.name)'.")
-        deleteButton.tap()
+        tapRowDelete(rowToDelete, copyable: pageToDelete.canDuplicate)
 
         let confirmDeleteButton = app.alerts.buttons["Delete"]
         XCTAssertTrue(confirmDeleteButton.waitForExistence(timeout: 3), "Delete confirmation should appear.")
@@ -510,9 +563,7 @@ final class PageDeletableCopyableUITests: JoyfillUITestsBaseClass {
             XCTFail("Page 4 row should exist for duplication.")
             return
         }
-        let duplicateButton = sourceRow.descendants(matching: .button).matching(identifier: "PageDuplicateIdentifier").firstMatch
-        XCTAssertTrue(duplicateButton.exists, "Duplicate button should exist for Page 4.")
-        duplicateButton.tap()
+        tapRowDuplicate(sourceRow)
         chooseDuplicateModeOrFail("With Values")
 
         XCTAssertTrue(waitUntil(5) { self.currentPageCount() == initialCount + 1 }, "Page count should increase by 1 after duplication.")
@@ -546,9 +597,7 @@ final class PageDeletableCopyableUITests: JoyfillUITestsBaseClass {
             XCTFail("Page 4 row should exist for duplication.")
             return
         }
-        let duplicateButton = sourceRow.descendants(matching: .button).matching(identifier: "PageDuplicateIdentifier").firstMatch
-        XCTAssertTrue(duplicateButton.exists, "Duplicate button should exist for Page 4.")
-        duplicateButton.tap()
+        tapRowDuplicate(sourceRow)
         chooseDuplicateModeOrFail("Without Values")
 
         XCTAssertTrue(waitUntil(5) { self.currentPageCount() == initialCount + 1 }, "Page count should increase by 1 after duplication.")
@@ -586,9 +635,7 @@ final class PageDeletableCopyableUITests: JoyfillUITestsBaseClass {
             XCTFail("Page 4 row should exist for duplication.")
             return
         }
-        let duplicateButton = sourceRow.descendants(matching: .button).matching(identifier: "PageDuplicateIdentifier").firstMatch
-        XCTAssertTrue(duplicateButton.exists, "Duplicate button should exist for Page 4.")
-        duplicateButton.tap()
+        tapRowDuplicate(sourceRow)
         chooseDuplicateModeOrFail("Without Values")
 
         XCTAssertTrue(waitUntil(5) { self.currentPageCount() == initialCount + 1 }, "Page count should increase by 1 after duplication.")
@@ -621,16 +668,13 @@ final class PageDeletableCopyableUITests: JoyfillUITestsBaseClass {
             XCTFail("Page 4 row should exist for duplication.")
             return
         }
-        let duplicateButton = sourceRow.descendants(matching: .button).matching(identifier: "PageDuplicateIdentifier").firstMatch
-        XCTAssertTrue(duplicateButton.exists, "Duplicate button should exist for Page 4.")
-        duplicateButton.tap()
+        tapRowDuplicate(sourceRow)
 
-        let duplicateAlert = app.alerts.firstMatch
-        XCTAssertTrue(duplicateAlert.waitForExistence(timeout: 3), "Duplicate mode dialog should appear.")
-        XCTAssertTrue(duplicateAlert.buttons["Cancel"].exists, "Duplicate mode dialog should contain 'Cancel'.")
-        duplicateAlert.buttons["Cancel"].tap()
+        let cancelButton = app.buttons["PageNameCancelIdentifier"]
+        XCTAssertTrue(cancelButton.waitForExistence(timeout: 3), "Duplicate name popup should appear with a Cancel button.")
+        cancelButton.tap()
 
-        XCTAssertTrue(waitUntil(3) { !self.app.alerts.firstMatch.exists }, "Duplicate mode dialog should dismiss after tapping cancel.")
+        XCTAssertTrue(waitUntil(3) { !self.app.buttons["PageNameCancelIdentifier"].exists }, "Duplicate name popup should dismiss after tapping cancel.")
         XCTAssertEqual(pageCountFromSheetOrFail(), initialCount, "Page count should remain unchanged after canceling duplication.")
         XCTAssertTrue(
             findRow(named: sourcePageName, in: pageRows, maxScrolls: maxScrolls) != nil,
@@ -666,9 +710,7 @@ final class PageDeletableCopyableUITests: JoyfillUITestsBaseClass {
             return
         }
 
-        let deleteButton = targetRow.descendants(matching: .button).matching(identifier: "PageDeleteIdentifier").firstMatch
-        XCTAssertTrue(deleteButton.exists, "Delete button should exist for deletable page '\(pageToDelete.name)'.")
-        deleteButton.tap()
+        tapRowDelete(targetRow, copyable: pageToDelete.canDuplicate)
 
         tapDeleteCancelButtonOrFail()
         XCTAssertTrue(waitUntil(3) { !self.app.alerts.firstMatch.exists }, "Delete confirmation should dismiss after cancel.")
@@ -693,9 +735,54 @@ final class PageDeletableCopyableUITests: JoyfillUITestsBaseClass {
         let pageRows = app.buttons.matching(identifier: "PageSelectionIdentifier")
         XCTAssertTrue(pageRows.count > 0, "Readonly mode should still allow page navigation rows to appear.")
 
+        let actionsMenus = app.buttons.matching(identifier: "PageActionsMenuIdentifier")
         let duplicateButtons = app.buttons.matching(identifier: "PageDuplicateIdentifier")
         let deleteButtons = app.buttons.matching(identifier: "PageDeleteIdentifier")
+        XCTAssertEqual(actionsMenus.count, 0, "Actions menu should be hidden in readonly mode.")
         XCTAssertEqual(duplicateButtons.count, 0, "Duplicate controls should be hidden in readonly mode.")
         XCTAssertEqual(deleteButtons.count, 0, "Delete controls should be hidden in readonly mode.")
+    }
+
+    func testRenamePageUpdatesNameInPageSheet() {
+        guard let expectedPages = loadExpectedPagesOrFail() else { return }
+        // Page 2 is copyable (so it exposes the ellipsis menu that holds Rename).
+        let sourcePageName = "Page 2"
+        XCTAssertTrue(expectedPages.contains(where: { $0.name == sourcePageName }), "\(sourcePageName) is required for this test.")
+        let maxScrolls = expectedPages.count * 8
+
+        openPageNavigationSheet()
+        XCTAssertTrue(waitForPageRowsInSheet(timeout: 8), "Page rows should appear in the page sheet.")
+        let pageRows = app.buttons.matching(identifier: "PageSelectionIdentifier")
+
+        guard let sourceRow = findRow(named: sourcePageName, in: pageRows, maxScrolls: maxScrolls) else {
+            XCTFail("\(sourcePageName) row should exist for rename.")
+            return
+        }
+
+        XCTAssertTrue(openRowActionsMenu(sourceRow), "Actions menu should open for a copyable page.")
+        let renameItem = menuItemButton("PageRenameIdentifier")
+        XCTAssertTrue(renameItem.waitForExistence(timeout: 3), "Rename item should appear in the menu.")
+        renameItem.tap()
+
+        let nameField = app.textFields["PageNameTextFieldIdentifier"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 3), "Rename name field should appear, prefilled with the current name.")
+        let newName = "Renamed \(UUID().uuidString.prefix(6))"
+        nameField.tap()
+        nameField.clearTextReliably()
+        nameField.typeText(newName)
+
+        let saveButton = app.buttons["PageNameSaveIdentifier"]
+        XCTAssertTrue(saveButton.waitForExistence(timeout: 3), "Rename popup should expose a Save button.")
+        if !saveButton.isHittable { nameField.typeText("\n") }
+        saveButton.tap()
+
+        XCTAssertTrue(
+            waitUntil(5) { self.findRow(named: newName, in: pageRows, maxScrolls: maxScrolls) != nil },
+            "Renamed page should appear with its new name in the page sheet."
+        )
+        XCTAssertTrue(
+            findRow(named: sourcePageName, in: pageRows, maxScrolls: maxScrolls) == nil,
+            "The old page name should no longer appear after renaming."
+        )
     }
 }

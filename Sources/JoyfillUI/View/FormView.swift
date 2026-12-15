@@ -823,7 +823,6 @@ struct PageNamePopupView: View {
             )
             .padding(.horizontal, 40)
         }
-        .accessibilityIdentifier("PageNamePopupIdentifier")
         .onAppear { nameFocused = true }
     }
 

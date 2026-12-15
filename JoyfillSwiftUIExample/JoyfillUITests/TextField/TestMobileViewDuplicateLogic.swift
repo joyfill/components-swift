@@ -78,8 +78,20 @@ final class TestMobileViewDuplicateLogic: JoyfillUITestsBaseClass {
         XCTAssertTrue(!app.staticTexts["Table"].exists)
         let pageSelectionButton = app.buttons["PageNavigationIdentifier"]
         pageSelectionButton.tap()
-        let duplicateButton = app.buttons["PageDuplicateIdentifier"]
-        duplicateButton.firstMatch.tap()
+        // Page is copyable (default with-values) → Duplicate lives in the ellipsis menu, then a single-mode name popup.
+        let firstRow = app.buttons.matching(identifier: "PageSelectionIdentifier").element(boundBy: 0)
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 5), "First page row should exist.")
+        let actionsMenu = firstRow.descendants(matching: .button).matching(identifier: "PageActionsMenuIdentifier").firstMatch
+        XCTAssertTrue(actionsMenu.waitForExistence(timeout: 3), "Actions menu should appear on the copyable page.")
+        actionsMenu.tap()
+        let duplicateItem = app.buttons["PageDuplicateIdentifier"]
+        XCTAssertTrue(duplicateItem.waitForExistence(timeout: 3), "Duplicate item should appear in the menu.")
+        duplicateItem.tap()
+        let nameField = app.textFields["PageNameTextFieldIdentifier"]
+        if nameField.waitForExistence(timeout: 2), app.keyboards.element.exists { nameField.typeText("\n") }
+        let duplicateSaveButton = app.buttons["PageNameSaveIdentifier"]
+        XCTAssertTrue(duplicateSaveButton.waitForExistence(timeout: 3), "Name popup Save button should appear.")
+        duplicateSaveButton.tap()
         
         let pageSheetSelectionButton = app.buttons.matching(identifier: "PageSelectionIdentifier")
         let tapOnSecondPage = pageSheetSelectionButton.element(boundBy: 1)
