@@ -268,6 +268,22 @@ public struct Change {
         dictionary["pageId"] = pageId
         dictionary["createdOn"] = createdOn
     }
+
+    // instance for the page.update (e.g. page rename). Carries the changed fields in `change`.
+    public init(v: Int, sdk: String, id: String, identifier: String, target: String, fileId: String, viewType: String? = nil, pageId: String, change: [String: Any], createdOn: Double) {
+        dictionary["v"] = v
+        dictionary["sdk"] = sdk
+        if viewType != nil {
+            dictionary["view"] = viewType
+        }
+        dictionary["target"] = target
+        dictionary["_id"] = id
+        dictionary["identifier"] = identifier
+        dictionary["fileId"] = fileId
+        dictionary["pageId"] = pageId
+        dictionary["change"] = change
+        dictionary["createdOn"] = createdOn
+    }
 }
 
 /// `FormChangeEvent` is a protocol that defines methods for listening to form change events.
