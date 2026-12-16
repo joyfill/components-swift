@@ -1885,6 +1885,53 @@ extension DocumentEditor {
         events?.onChange(changes: newFieldsArray, document: document)
     }
     
+    /// Emits `page.update` (`change: { name }`) for the renamed primary and/or mobile view page.
+    func onChangeRenamePage(pageID: String, name: String, fileId: String, hasPrimary: Bool, hasMobileView: Bool) {
+        guard let documentID = documentID else {
+            Log("DocumentID is missing for rename page on change", type: .error)
+            return
+        }
+        guard let documentIdentifier = documentIdentifier else {
+            Log("DocumentIdentifier is missing for rename page on change", type: .error)
+            return
+        }
+
+        var changes: [Change] = []
+
+        // Primary page update
+        if hasPrimary {
+            changes.append(Change(
+                v: 1,
+                sdk: "swift",
+                id: documentID,
+                identifier: documentIdentifier,
+                target: "page.update",
+                fileId: fileId,
+                pageId: pageID,
+                change: ["name": name],
+                createdOn: Date().timeIntervalSince1970
+            ))
+        }
+
+        // Mobile view page update
+        if hasMobileView {
+            changes.append(Change(
+                v: 1,
+                sdk: "swift",
+                id: documentID,
+                identifier: documentIdentifier,
+                target: "page.update",
+                fileId: fileId,
+                viewType: "mobile",
+                pageId: pageID,
+                change: ["name": name],
+                createdOn: Date().timeIntervalSince1970
+            ))
+        }
+
+        events?.onChange(changes: changes, document: document)
+    }
+
     /// Fires change events for page deletion
     /// - Parameters:
     ///   - pageID: The ID of the deleted page

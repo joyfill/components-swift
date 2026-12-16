@@ -198,10 +198,8 @@ final class PageNavigationFieldTests: JoyfillUITestsBaseClass {
         XCTAssertEqual("Hello", onChangeResultValue().text!, "Original page text field should contain 'Hello'.")
         
         pageSelectionButton.tap()
-        let pageDuplicateButton = app.buttons.matching(identifier: "PageDuplicateIdentifier")
-        let duplicatePageButton = pageDuplicateButton.element(boundBy: 2)
-        duplicatePageButton.tap()
-        
+        duplicatePageRow(at: 2)
+
         let duplicatedPageButton = pageSheetSelectionButton.element(boundBy: 3)
         let pageSheetScrollView = app.scrollViews.firstMatch
         if pageSheetScrollView.exists {
@@ -246,10 +244,8 @@ final class PageNavigationFieldTests: JoyfillUITestsBaseClass {
         let pageSelectionButton = app.buttons["PageNavigationIdentifier"]
         pageSelectionButton.tap()
         
-        let pageDuplicateButton = app.buttons.matching(identifier: "PageDuplicateIdentifier")
-        let duplicatePageButton = pageDuplicateButton.element(boundBy: 1)
-        duplicatePageButton.tap()
-        
+        duplicatePageRow(at: 1)
+
         let pageSheetSelectionButton = app.buttons.matching(identifier: "PageSelectionIdentifier")
         let originalPageButton = pageSheetSelectionButton.element(boundBy: 2)
         originalPageButton.tap()
@@ -323,17 +319,8 @@ final class PageNavigationFieldTests: JoyfillUITestsBaseClass {
         print("📄 Initial page count: \(initialPageCount)")
         XCTAssertGreaterThan(initialPageCount, 1, "Need at least 2 pages for deletion test")
         
-        // 6. Tap delete button on second page
-        let pageDeleteButtons = app.buttons.matching(identifier: "PageDeleteIdentifier")
-        print("📄 Delete buttons found: \(pageDeleteButtons.count)")
-        
-        XCTAssertTrue(pageDeleteButtons.element(boundBy: 1).waitForExistence(timeout: 2), "Second page delete button should exist")
-        
-        let deleteButton = pageDeleteButtons.element(boundBy: 1)
-        print("📄 Delete button enabled: \(deleteButton.isEnabled)")
-        
-        XCTAssertTrue(deleteButton.isEnabled, "Delete button should be enabled")
-        deleteButton.tap()
+        // 6. Delete the second page via its ellipsis menu
+        deletePageRow(at: 1)
         
         // 7. Handle confirmation alert
         let deleteAlertButton = app.alerts.buttons["Delete"]
@@ -381,26 +368,17 @@ final class PageNavigationFieldTests: JoyfillUITestsBaseClass {
         
         tapOnPageNavigationButton()
         
-        // Delete the first page
-        let pageDeleteButtons = app.buttons.matching(identifier: "PageDeleteIdentifier")
-        if pageDeleteButtons.count > 0 {
-            pageDeleteButtons.element(boundBy: 0).tap()
-            
-            // Confirm deletion
-            let deleteButton = app.alerts.buttons["Delete"]
-            if deleteButton.exists {
-                deleteButton.tap()
-            }
-            dismissSheet()
-            // Verify the sheet closed (because we deleted current page)
-            // The app should have automatically navigated to another page
-            
-            // Now check that page is nvaigated to 2nd page
-            XCTAssertEqual(app.buttons["PageNavigationIdentifier"].label, "Page 2", "Label should be Page 2")
-            
-        } else {
-            XCTFail("Count should be greater than 1 for this json")
+        // Delete the first (current) page via its ellipsis menu
+        deletePageRow(at: 0)
+
+        // Confirm deletion
+        let deleteButton = app.alerts.buttons["Delete"]
+        if deleteButton.waitForExistence(timeout: 3) {
+            deleteButton.tap()
         }
+        dismissSheet()
+        // The app should automatically navigate to another page after deleting the current one.
+        XCTAssertEqual(app.buttons["PageNavigationIdentifier"].label, "Page 2", "Label should be Page 2")
     }
     
     func testPageDeletion_navigationAfterDeleteLastPage() throws {
@@ -420,30 +398,67 @@ final class PageNavigationFieldTests: JoyfillUITestsBaseClass {
         tapOnPageNavigationButton()
         // Delete the first page
         app.swipeUp()
-        let pageDeleteButtons = app.buttons.matching(identifier: "PageDeleteIdentifier")
-        if pageDeleteButtons.count > 0 {
-            pageDeleteButtons.element(boundBy: 6).tap()
-            
-            // Confirm deletion
-            let deleteButton = app.alerts.buttons["Delete"]
-            if deleteButton.exists {
-                deleteButton.tap()
-            }
-            dismissSheet()
-            // Verify the sheet closed (because we deleted current page)
-            // The app should have automatically navigated to another page
-            
-            // Now check that page is nvaigated to 2nd page
-            XCTAssertEqual(app.buttons["PageNavigationIdentifier"].label, "Page 15", "Label should be Page 2")
-            
-        } else {
-            XCTFail("Count should be greater than 1 for this json")
+        // Delete the seventh rendered page via its ellipsis menu
+        deletePageRow(at: 6)
+
+        // Confirm deletion
+        let deleteButton = app.alerts.buttons["Delete"]
+        if deleteButton.waitForExistence(timeout: 3) {
+            deleteButton.tap()
         }
+        dismissSheet()
+        // The app should automatically navigate to another page after deleting the current one.
+        XCTAssertEqual(app.buttons["PageNavigationIdentifier"].label, "Page 15", "Label should be Page 2")
     }
     
     func dismissSheet() {
         let bottomCoordinate = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
         let topCoordinate = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
         topCoordinate.press(forDuration: 0, thenDragTo: bottomCoordinate)
+    }
+
+    // MARK: - Ellipsis-menu + name-popup helpers
+
+    /// Copyable pages tuck Duplicate/Rename/Delete behind an ellipsis menu; open it before tapping an item.
+    @discardableResult
+    private func openRowActionsMenu(_ row: XCUIElement, timeout: TimeInterval = 3) -> Bool {
+        let menu = row.descendants(matching: .button).matching(identifier: "PageActionsMenuIdentifier").firstMatch
+        guard menu.waitForExistence(timeout: timeout) else { return false }
+        menu.tap()
+        return true
+    }
+
+    /// A SwiftUI Menu item renders inside a popover collection view; prefer that scope so a menu
+    /// item never collides with a same-identifier control elsewhere on screen (see the main suite).
+    private func pageMenuItem(_ identifier: String, timeout: TimeInterval = 3) -> XCUIElement {
+        let inCollection = app.collectionViews.buttons[identifier]
+        if inCollection.waitForExistence(timeout: timeout) { return inCollection }
+        return app.buttons[identifier]
+    }
+
+    /// Duplicates the page at `index` via its ellipsis menu, saving the single-mode (with-values) name popup.
+    private func duplicatePageRow(at index: Int, file: StaticString = #filePath, line: UInt = #line) {
+        let row = app.buttons.matching(identifier: "PageSelectionIdentifier").element(boundBy: index)
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "Page row \(index) should exist for duplication.", file: file, line: line)
+        XCTAssertTrue(openRowActionsMenu(row), "Actions menu should open on row \(index).", file: file, line: line)
+        let duplicateItem = pageMenuItem("PageDuplicateIdentifier")
+        XCTAssertTrue(duplicateItem.waitForExistence(timeout: 3), "Duplicate item should appear in the menu.", file: file, line: line)
+        duplicateItem.tap()
+        let nameField = app.textFields["PageNameTextFieldIdentifier"]
+        if nameField.waitForExistence(timeout: 2), app.keyboards.element.exists { nameField.typeText("\n") }
+        let save = app.buttons["PageNameSaveIdentifier"]
+        XCTAssertTrue(save.waitForExistence(timeout: 3), "Name popup Save button should appear.", file: file, line: line)
+        save.tap()
+    }
+
+    /// Opens the actions menu on the page row at `index` and taps Delete (the caller handles the confirm alert).
+    private func deletePageRow(at index: Int, file: StaticString = #filePath, line: UInt = #line) {
+        let row = app.buttons.matching(identifier: "PageSelectionIdentifier").element(boundBy: index)
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "Page row \(index) should exist for deletion.", file: file, line: line)
+        XCTAssertTrue(openRowActionsMenu(row), "Actions menu should open on row \(index).", file: file, line: line)
+        let deleteItem = pageMenuItem("PageDeleteIdentifier")
+        XCTAssertTrue(deleteItem.waitForExistence(timeout: 3), "Delete item should appear in the menu.", file: file, line: line)
+        XCTAssertTrue(deleteItem.isEnabled, "Delete item should be enabled.", file: file, line: line)
+        deleteItem.tap()
     }
 }

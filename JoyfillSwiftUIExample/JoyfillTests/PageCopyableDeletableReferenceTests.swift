@@ -170,6 +170,106 @@ final class PageCopyableDeletableReferenceTests: XCTestCase {
         XCTAssertTrue(sourceAfter.deletable)
     }
 
+    // MARK: - Rename & copy-with-name (NO-1637)
+
+    /// A copy made with an explicit name writes that name to the primary and mobile view
+    /// pages, and the `page.create` changelog carries it.
+    func testDuplicatePageWritesProvidedNameToCopyAndChangelog() throws {
+        let template = try loadDocument()
+        let pageID = "64f0c0110000000000000001"
+        let recorder = ChangeRecorder()
+        let editor = makeEditor(document: template, events: recorder)
+
+        editor.duplicatePage(pageID: pageID, copyWithValues: true, name: "My Named Copy")
+
+        let copyID = try XCTUnwrap(self.pageID(in: editor, after: pageID))
+        XCTAssertEqual(mainPage(editor, id: copyID)?.name, "My Named Copy", "main copy takes the chosen name")
+        XCTAssertEqual(mobilePage(editor, id: copyID)?.name, "My Named Copy", "mobile copy takes the chosen name")
+
+        let pageCreates = recorder.changes.filter { $0.target == "page.create" }
+        XCTAssertEqual(pageCreates.count, 2, "changelog has main and mobile page.create")
+        for change in pageCreates {
+            let pageDict = try XCTUnwrap(change.change?["page"] as? [String: Any])
+            XCTAssertEqual(Page(dictionary: pageDict).name, "My Named Copy", "page.create payload carries the chosen name (\(change.view ?? "main"))")
+        }
+    }
+
+    /// A name is trimmed before it is applied to the copy.
+    func testDuplicatePageTrimsProvidedName() throws {
+        let template = try loadDocument()
+        let pageID = "64f0c0110000000000000001"
+        let editor = makeEditor(document: template, events: nil)
+
+        editor.duplicatePage(pageID: pageID, copyWithValues: true, name: "   Padded Copy   ")
+
+        let copyID = try XCTUnwrap(self.pageID(in: editor, after: pageID))
+        XCTAssertEqual(mainPage(editor, id: copyID)?.name, "Padded Copy")
+    }
+
+    /// No name supplied → the copy keeps the source page's name (historical behavior).
+    func testDuplicatePageWithoutNameKeepsSourceName() throws {
+        let template = try loadDocument()
+        let pageID = "64f0c0110000000000000001"
+        let editor = makeEditor(document: template, events: nil)
+        let sourceName = mainPage(editor, id: pageID)?.name
+
+        editor.duplicatePage(pageID: pageID, copyWithValues: true)
+
+        let copyID = try XCTUnwrap(self.pageID(in: editor, after: pageID))
+        XCTAssertEqual(mainPage(editor, id: copyID)?.name, sourceName, "no name provided keeps the source page name")
+    }
+
+    /// Renaming updates the primary and mobile view pages and emits one `page.update`
+    /// for each, carrying `change: { name }`.
+    func testRenamePageEmitsPageUpdateOnMainAndMobile() throws {
+        let template = try loadDocument()
+        let pageID = "64f0c0110000000000000001"
+        let recorder = ChangeRecorder()
+        let editor = makeEditor(document: template, events: recorder)
+
+        editor.renamePage(pageID: pageID, name: "Renamed Page")
+
+        XCTAssertEqual(mainPage(editor, id: pageID)?.name, "Renamed Page", "primary page renamed")
+        XCTAssertEqual(mobilePage(editor, id: pageID)?.name, "Renamed Page", "mobile view page renamed")
+
+        let updates = recorder.changes.filter { $0.target == "page.update" }
+        XCTAssertEqual(updates.count, 2, "one page.update for the main page and one for the mobile view")
+        for change in updates {
+            XCTAssertEqual(change.pageId, pageID, "page.update targets the renamed page")
+            XCTAssertEqual(change.change?["name"] as? String, "Renamed Page", "page.update carries the new name")
+        }
+        XCTAssertEqual(updates.filter { $0.view == nil }.count, 1, "main page.update carries no view")
+        XCTAssertEqual(updates.filter { $0.view == "mobile" }.count, 1, "mobile page.update is tagged view=mobile")
+    }
+
+    /// Rename trims whitespace before applying and emitting.
+    func testRenamePageTrimsWhitespace() throws {
+        let template = try loadDocument()
+        let pageID = "64f0c0110000000000000001"
+        let recorder = ChangeRecorder()
+        let editor = makeEditor(document: template, events: recorder)
+
+        editor.renamePage(pageID: pageID, name: "   Spaced Name   ")
+
+        XCTAssertEqual(mainPage(editor, id: pageID)?.name, "Spaced Name")
+        let update = recorder.changes.first { $0.target == "page.update" }
+        XCTAssertEqual(update?.change?["name"] as? String, "Spaced Name")
+    }
+
+    /// An empty or whitespace-only name is a no-op: nothing changes and no event fires.
+    func testRenamePageIgnoresEmptyOrWhitespaceName() throws {
+        let template = try loadDocument()
+        let pageID = "64f0c0110000000000000001"
+        let recorder = ChangeRecorder()
+        let editor = makeEditor(document: template, events: recorder)
+        let originalName = mainPage(editor, id: pageID)?.name
+
+        editor.renamePage(pageID: pageID, name: "    ")
+
+        XCTAssertEqual(mainPage(editor, id: pageID)?.name, originalName, "whitespace-only name is ignored")
+        XCTAssertTrue(recorder.changes.filter { $0.target == "page.update" }.isEmpty, "no page.update for an empty name")
+    }
+
     // MARK: - Helpers
 
     private func loadDocument() throws -> JoyDoc {

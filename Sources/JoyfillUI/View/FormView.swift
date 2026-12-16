@@ -405,6 +405,12 @@ extension FormView: FieldChangeEvents {
     }
 }
 
+/// Whether the shared name popup is capturing a name for a rename or a copy (copy carries the duplicate offer).
+enum PageNamePopupMode: Equatable {
+    case rename
+    case copy(PageDuplicateOffer)
+}
+
 struct PageDuplicateListView: View {
     @Binding var currentPageID: String
     @Environment(\.presentationMode) var presentationMode
@@ -415,8 +421,10 @@ struct PageDuplicateListView: View {
     @State private var pageToDelete: String?
     @State private var deleteWarningMessage: String = ""
 
-    @State private var showCopyModeDialog = false
-    @State private var pageToCopyID: String?
+    @State private var showNamePopup = false
+    @State private var nameInput: String = ""
+    @State private var popupMode: PageNamePopupMode = .rename
+    @State private var popupPageID: String?
 
     private var pageIDs: [String] {
         if !documentEditor.currentPageOrder.isEmpty {
@@ -476,6 +484,9 @@ struct PageDuplicateListView: View {
                                     onDuplicate: {
                                         handleDuplicatePage(pageID: pageID)
                                     },
+                                    onRename: {
+                                        handleRenamePage(pageID: pageID)
+                                    },
                                     onDelete: {
                                         let (canDelete, warnings) = documentEditor.canDeletePage(pageID: pageID)
                                         handleDeletePage(pageID: pageID, canDelete: canDelete, warnings: warnings)
@@ -492,6 +503,16 @@ struct PageDuplicateListView: View {
         }
         .background(Color(UIColor.systemGroupedBackground))
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .overlay {
+            if showNamePopup {
+                PageNamePopupView(
+                    mode: popupMode,
+                    name: $nameInput,
+                    onCancel: { dismissNamePopup() },
+                    onSave: { copyWithValues in handleNamePopupSave(copyWithValues: copyWithValues) }
+                )
+            }
+        }
         .alert(isPresented: $showDeleteConfirmation) {
             Alert(
                 title: Text("Delete Page?"),
@@ -512,36 +533,44 @@ struct PageDuplicateListView: View {
                 secondaryButton: .cancel()
             )
         }
-        .alert("Duplicate Page", isPresented: $showCopyModeDialog) {
-            Button("With Values") {
-                if let id = pageToCopyID {
-                    documentEditor.duplicatePage(pageID: id, copyWithValues: true)
-                }
-            }
-            Button("Without Values") {
-                if let id = pageToCopyID {
-                    documentEditor.duplicatePage(pageID: id, copyWithValues: false)
-                }
-            }
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text("How would you like to duplicate this page?")
-        }
     }
 
+    /// Opens the name popup for a copy, prefilled with the source page's name.
     private func handleDuplicatePage(pageID: String) {
+        guard let page = documentEditor.firstPageFor(currentPageID: pageID),
+              page.duplicateOffer != .hidden else { return }
+        popupPageID = pageID
+        nameInput = page.name ?? ""
+        popupMode = .copy(page.duplicateOffer)
+        showNamePopup = true
+    }
+
+    /// Opens the name popup for a rename, prefilled with the current page name.
+    private func handleRenamePage(pageID: String) {
         guard let page = documentEditor.firstPageFor(currentPageID: pageID) else { return }
-        switch page.duplicateOffer {
-        case .both:
-            pageToCopyID = pageID
-            showCopyModeDialog = true
-        case .withoutValues:
-            documentEditor.duplicatePage(pageID: pageID, copyWithValues: false)
-        case .withValues:
-            documentEditor.duplicatePage(pageID: pageID, copyWithValues: true)
-        case .hidden:
-            break
+        popupPageID = pageID
+        nameInput = page.name ?? ""
+        popupMode = .rename
+        showNamePopup = true
+    }
+
+    /// Commits the name popup. `copyWithValues` is ignored for a rename.
+    private func handleNamePopupSave(copyWithValues: Bool) {
+        let trimmed = nameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let id = popupPageID else { return }
+        switch popupMode {
+        case .rename:
+            documentEditor.renamePage(pageID: id, name: trimmed)
+        case .copy:
+            documentEditor.duplicatePage(pageID: id, copyWithValues: copyWithValues, name: trimmed)
         }
+        dismissNamePopup()
+    }
+
+    private func dismissNamePopup() {
+        showNamePopup = false
+        popupPageID = nil
+        nameInput = ""
     }
 
     private func handleDeletePage(pageID: String, canDelete: Bool, warnings: [String]) {
@@ -628,6 +657,7 @@ struct PageRowView: View {
     let documentEditor: DocumentEditor
     let onSelect: () -> Void
     let onDuplicate: () -> Void
+    let onRename: () -> Void
     let onDelete: () -> Void
     
     @State private var isPressed = false
@@ -636,6 +666,12 @@ struct PageRowView: View {
     /// Hidden when copyable is `none` or has no valid copy mode.
     private var canDuplicate: Bool {
         page.duplicateOffer != .hidden
+    }
+
+    /// Rule 1 : the ellipsis menu (Rename/Duplicate/Delete) shows wherever the copy option is
+    /// shown — i.e. a copyable page. Rename follows the copy option and is not gated on `deletable`.
+    private var showsActionsMenu: Bool {
+        documentEditor.isPageDuplicateEnabled && canDuplicate
     }
 
     /// Whether this page is allowed to be deleted per its deletable property.
@@ -666,29 +702,42 @@ struct PageRowView: View {
                 
                 Spacer(minLength: 8)
                 
-                // Action Buttons
+                // Action controls (see rules 1–3 on `showsActionsMenu`)
                 HStack(spacing: 8) {
-                    // Duplicate Button — hidden when page is not copyable
-                    if documentEditor.isPageDuplicateEnabled && canDuplicate {
-                        Button(action: {
-                            onDuplicate()
-                        }) {
+                    if showsActionsMenu {
+                        // Rule 1: copyable page → Rename, Duplicate and Delete in an ellipsis menu.
+                        Menu {
+                            Button(action: { onRename() }) {
+                                Label("Rename", systemImage: "pencil")
+                            }
+                            .accessibilityIdentifier("PageRenameIdentifier")
+
+                            Button(action: { onDuplicate() }) {
+                                Label("Duplicate", systemImage: "doc.on.doc")
+                            }
+                            .accessibilityIdentifier("PageDuplicateIdentifier")
+
+                            if documentEditor.isPageDeleteEnabled && isDeletable {
+                                Button(role: .destructive, action: { onDelete() }) {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                                .disabled(!canDelete)
+                                .accessibilityIdentifier("PageDeleteIdentifier")
+                            }
+                        } label: {
                             ZStack {
                                 Circle()
                                     .fill(Color.blue.opacity(0.1))
                                     .frame(width: 40, height: 40)
                                 
-                                Image(systemName: "doc.on.doc")
+                                Image(systemName: "ellipsis")
                                     .font(.system(size: 16, weight: .medium))
                                     .foregroundStyle(.blue)
                             }
                         }
-                        .buttonStyle(ScaleButtonStyle())
-                        .accessibilityIdentifier("PageDuplicateIdentifier")
-                    }
-
-                    // Delete Button — hidden when page.deletable == false
-                    if documentEditor.isPageDeleteEnabled && isDeletable {
+                        .accessibilityIdentifier("PageActionsMenuIdentifier")
+                    } else if documentEditor.isPageDeleteEnabled && isDeletable {
+                        // Rule 2: not copyable but deletable → single delete icon (unchanged).
                         Button(action: {
                             onDelete()
                         }) {
@@ -706,6 +755,7 @@ struct PageRowView: View {
                         .disabled(!canDelete)
                         .accessibilityIdentifier("PageDeleteIdentifier")
                     }
+                    // Rule 3: neither copyable nor deletable → no controls.
                 }
             }
             .padding(16)
@@ -722,6 +772,99 @@ struct PageRowView: View {
         }
         .buttonStyle(PlainButtonStyle())
         .accessibilityIdentifier("PageSelectionIdentifier")
+    }
+}
+
+// MARK: - Page Name Popup
+
+/// Reusable in-sheet name popup for copy/rename, rendered as an overlay (not a nested sheet) for iOS 15+ safety.
+struct PageNamePopupView: View {
+    let mode: PageNamePopupMode
+    @Binding var name: String
+    let onCancel: () -> Void
+    /// `copyWithValues` is meaningful only for a copy; a rename ignores it.
+    let onSave: (_ copyWithValues: Bool) -> Void
+
+    @FocusState private var nameFocused: Bool
+
+    private var isNameValid: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var title: String {
+        switch mode {
+        case .rename: return "Rename Page"
+        case .copy:   return "Duplicate Page"
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.4)
+                .ignoresSafeArea()
+
+            VStack(spacing: 16) {
+                Text(title)
+                    .font(.headline)
+                    .darkLightThemeColor()
+
+                TextField("Page name", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($nameFocused)
+                    .submitLabel(.done)
+                    .accessibilityIdentifier("PageNameTextFieldIdentifier")
+
+                buttonsRow
+            }
+            .padding(20)
+            .background(
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color(UIColor.secondarySystemGroupedBackground))
+                    .shadow(color: Color.black.opacity(0.15), radius: 12, x: 0, y: 4)
+            )
+            .padding(.horizontal, 40)
+        }
+        .onAppear { nameFocused = true }
+    }
+
+    @ViewBuilder
+    private var buttonsRow: some View {
+        switch mode {
+        case .copy(.both):
+            // Both copy modes offered → name field + with/without choice in one popup.
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    Button("With Values") { onSave(true) }
+                        .frame(maxWidth: .infinity)
+                        .disabled(!isNameValid)
+                        .accessibilityIdentifier("PageNameSaveWithValuesIdentifier")
+                    Button("Without Values") { onSave(false) }
+                        .frame(maxWidth: .infinity)
+                        .disabled(!isNameValid)
+                        .accessibilityIdentifier("PageNameSaveWithoutValuesIdentifier")
+                }
+                Button("Cancel", role: .cancel) { onCancel() }
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("PageNameCancelIdentifier")
+            }
+        default:
+            // Rename, or a single copy mode → one Save button.
+            HStack(spacing: 12) {
+                Button("Cancel", role: .cancel) { onCancel() }
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("PageNameCancelIdentifier")
+                Button("Save") { onSave(saveCopyWithValues) }
+                    .frame(maxWidth: .infinity)
+                    .disabled(!isNameValid)
+                    .accessibilityIdentifier("PageNameSaveIdentifier")
+            }
+        }
+    }
+
+    /// For a single-mode copy, honor that mode; rename ignores the flag.
+    private var saveCopyWithValues: Bool {
+        if case .copy(.withoutValues) = mode { return false }
+        return true
     }
 }
 

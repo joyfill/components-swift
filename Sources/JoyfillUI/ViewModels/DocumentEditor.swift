@@ -1349,7 +1349,7 @@ extension DocumentEditor {
         return formulaMapping
     }
     
-    public func duplicatePage(pageID: String, copyWithValues: Bool = true) {
+    public func duplicatePage(pageID: String, copyWithValues: Bool = true, name: String? = nil) {
         guard var firstFile = document.files.first else {
             Log("No file found in document.", type: .error)
             return
@@ -1364,12 +1364,18 @@ extension DocumentEditor {
 
         let newPageID = generateObjectId()
         
+        // A caller-supplied name (rename-on-copy) wins; otherwise the copy keeps the source name.
+        let resolvedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+
         var duplicatedPage = originalPage
         duplicatedPage.id = newPageID
         // A duplicate is always deletable so an accidental copy can be removed.
         // copyable is kept exactly from the source page, including a copy of a copy.
         // Missing or invalid copyable stays unresolved here and reads as [.withValues].
         duplicatedPage.deletable = true
+        if let resolvedName, !resolvedName.isEmpty {
+            duplicatedPage.name = resolvedName
+        }
         
         var fieldMapping: [String: String] = [:]
         var newFields: [JoyDocField] = []
@@ -1383,7 +1389,10 @@ extension DocumentEditor {
                 let originalAltPageID = originalAltPage.id
                 originalAltPage.id = duplicatedPage.id
                 originalAltPage.deletable = true
-                // Mobile view follows the main page's resolved copyable.
+                // Mobile view follows the main page's name and resolved copyable.
+                if let resolvedName, !resolvedName.isEmpty {
+                    originalAltPage.name = resolvedName
+                }
                 originalAltPage.copyable = duplicatedPage.copyable
                 
                 var alternateFieldMapping: [String: String] = [:]
@@ -1512,6 +1521,54 @@ extension DocumentEditor {
         }
     }
     
+    // MARK: - Page Rename
+
+    /// Renames the primary + mobile view page and emits a `page.update` for each; trims and ignores empty.
+    public func renamePage(pageID: String, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard var firstFile = document.files.first else {
+            Log("No file found in document.", type: .error)
+            return
+        }
+
+        var renamedPrimary = false
+        var renamedMobile = false
+
+        if let pageIndex = firstFile.pages?.firstIndex(where: { $0.id == pageID }) {
+            firstFile.pages?[pageIndex].name = trimmed
+            renamedPrimary = true
+        }
+
+        if let views = firstFile.views, !views.isEmpty {
+            for viewIndex in views.indices {
+                if let altPageIndex = firstFile.views?[viewIndex].pages?.firstIndex(where: { $0.id == pageID }) {
+                    firstFile.views?[viewIndex].pages?[altPageIndex].name = trimmed
+                    renamedMobile = true
+                }
+            }
+        }
+
+        guard renamedPrimary || renamedMobile else {
+            Log("Page with id \(pageID) not found for rename.", type: .error)
+            return
+        }
+
+        if let fileIndex = document.files.firstIndex(where: { $0.id == firstFile.id }) {
+            document.files[fileIndex] = firstFile
+        }
+
+        // `document` isn't @Published; reassign the published page models to refresh the list.
+        let models = pageFieldModels
+        pageFieldModels = models
+
+        onChangeRenamePage(pageID: pageID,
+                           name: trimmed,
+                           fileId: firstFile.id ?? "",
+                           hasPrimary: renamedPrimary,
+                           hasMobileView: renamedMobile)
+    }
+
     // MARK: - Page Deletion
     
     /// Validates if a page can be deleted and returns warnings about dependencies
