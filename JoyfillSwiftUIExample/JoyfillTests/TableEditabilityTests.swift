@@ -10,6 +10,9 @@ import JoyfillModel
 
 final class TableEditabilityTests: XCTestCase {
 
+    /// Keeps helper-built editors alive past the view model under test (`documentEditor` is `weak`).
+    private var retainedEditors: [DocumentEditor] = []
+
     private let fileID = "685750ef698da1ab427761ba"
     private let pageID = "685750efeb612f4fac5819dd"
     private let tableFieldID = "685750f0489567f18eb8a9ec"
@@ -34,6 +37,7 @@ final class TableEditabilityTests: XCTestCase {
                                        enableRowDuplicates: enableRowDuplicates)
             )
         )
+        retainedEditors.append(documentEditor)
         let field = documentEditor.field(fieldID: tableFieldID)
         let fieldHeaderModel = FieldHeaderModel(title: field?.title,
                                                 required: field?.required,

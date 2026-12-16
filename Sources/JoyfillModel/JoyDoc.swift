@@ -1266,6 +1266,12 @@ public struct FieldTableColumn {
         get { dictionary["hiddenViews"] as? [String] }
         set { dictionary["hiddenViews"] = newValue }
     }
+
+    /// When `true`, keep this column's values on row duplication even if it is hidden. Default `false`.
+    public var keepOnDuplicate: Bool? {
+        get { dictionary["keepOnDuplicate"] as? Bool }
+        set { dictionary["keepOnDuplicate"] = newValue }
+    }
 }
 
 public struct Schema {

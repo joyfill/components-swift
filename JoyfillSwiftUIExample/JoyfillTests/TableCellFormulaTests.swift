@@ -7,6 +7,9 @@ import JoyfillModel
 /// what ends up in the context's result map, and what the document is left holding.
 final class TableCellFormulaTests: XCTestCase {
 
+    /// Keeps helper-built editors alive past the view model under test (`documentEditor` is `weak`).
+    private var retainedEditors: [DocumentEditor] = []
+
     let fileID = "66a0fdb2acd89d30121053b9"
     let pageID = "66aa286569ad25c65517385e"
     let tableFieldID = "table_formula_001"
@@ -86,6 +89,7 @@ final class TableCellFormulaTests: XCTestCase {
     /// Builds the view model, which is what primes the result map as it builds its cells.
     private func viewModel(_ document: JoyDoc) -> TableViewModel {
         let editor = DocumentEditor(document: document, config: DocumentEditorConfig(validateSchema: false))
+        retainedEditors.append(editor)
         let field = editor.field(fieldID: tableFieldID)
         let header = FieldHeaderModel(title: field?.title, required: field?.required,
                                       tipDescription: field?.tipDescription, tipTitle: field?.tipTitle,
@@ -1533,6 +1537,9 @@ final class TableCellFormulaTests: XCTestCase {
 /// what is under test here.
 final class CollectionCellFormulaTests: XCTestCase {
 
+    /// Keeps helper-built editors alive past the view model under test (`documentEditor` is `weak`).
+    private var retainedEditors: [DocumentEditor] = []
+
     let fileID = "66a0fdb2acd89d30121053b9"
     let pageID = "66aa286569ad25c65517385e"
     let collectionFieldID = "collection_formula_001"
@@ -1590,7 +1597,9 @@ final class CollectionCellFormulaTests: XCTestCase {
         document.fields.append(field)
         document = document.setFieldPositionToPage(pageId: pageID,
                                                    idAndTypes: [collectionFieldID: .collection])
-        return DocumentEditor(document: document, config: DocumentEditorConfig(validateSchema: false))
+        let editor = DocumentEditor(document: document, config: DocumentEditorConfig(validateSchema: false))
+        retainedEditors.append(editor)
+        return editor
     }
 
     /// Opens the collection the way the screen does, then expands every root row — which is

@@ -1445,9 +1445,20 @@ final class CollectionFieldSearchFilterTests: JoyfillUITestsBaseClass {
         goBack()
         
         pageSelectionButton.tap()
-        let pageDuplicateButton = app.buttons.matching(identifier: "PageDuplicateIdentifier")
-        let duplicatePageButton = pageDuplicateButton.element(boundBy: 0)
-        duplicatePageButton.tap()
+        // Duplicate now lives in the per-row ellipsis menu, followed by a name popup: open the first
+        // page's menu, tap Duplicate, then save the (prefilled) name to complete the copy.
+        let firstActionsMenu = app.buttons.matching(identifier: "PageActionsMenuIdentifier").element(boundBy: 0)
+        XCTAssertTrue(firstActionsMenu.waitForExistence(timeout: 5), "Actions menu should exist for a copyable page")
+        firstActionsMenu.tap()
+        var duplicateItem = app.collectionViews.buttons["PageDuplicateIdentifier"]
+        if !duplicateItem.waitForExistence(timeout: 3) { duplicateItem = app.buttons["PageDuplicateIdentifier"] }
+        XCTAssertTrue(duplicateItem.waitForExistence(timeout: 3), "Duplicate item should appear in the menu")
+        duplicateItem.tap()
+        let pageNameField = app.textFields["PageNameTextFieldIdentifier"]
+        if pageNameField.waitForExistence(timeout: 2), app.keyboards.element.exists { pageNameField.typeText("\n") }
+        let pageNameSaveButton = app.buttons["PageNameSaveIdentifier"]
+        XCTAssertTrue(pageNameSaveButton.waitForExistence(timeout: 3), "Name popup Save should appear")
+        pageNameSaveButton.tap()
         if let count = getFieldPositionsCountFromLabel() {
             XCTAssertEqual(count, 3, "Expected 2 field positions")
         } else {

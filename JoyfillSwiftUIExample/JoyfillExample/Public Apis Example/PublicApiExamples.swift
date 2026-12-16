@@ -480,7 +480,7 @@ struct PublicApiExamples: View {
                         validateSchema: newValue,
                         page: PageConfig(
                             navigation: editor.showPageNavigationView,
-                            enableDuplicates: editor.isPageDuplicateEnabled,
+                            enableDuplicates: isPageDuplicate,
                             enableDeletes: isPageDelete,
                             currentPageID: editor.currentPageID
                         ),
@@ -501,7 +501,7 @@ struct PublicApiExamples: View {
                         validateSchema: validateSchema,
                         page: PageConfig(
                             navigation: newValue,
-                            enableDuplicates: editor.isPageDuplicateEnabled,
+                            enableDuplicates: isPageDuplicate,
                             enableDeletes: isPageDelete,
                             currentPageID: editor.currentPageID
                         ),
@@ -564,7 +564,7 @@ struct PublicApiExamples: View {
                         validateSchema: validateSchema,
                         page: PageConfig(
                             navigation: editor.showPageNavigationView,
-                            enableDuplicates: editor.isPageDuplicateEnabled,
+                            enableDuplicates: isPageDuplicate,
                             enableDeletes: isPageDelete,
                             currentPageID: editor.currentPageID
                         ),
@@ -585,7 +585,7 @@ struct PublicApiExamples: View {
                         validateSchema: validateSchema,
                         page: PageConfig(
                             navigation: editor.showPageNavigationView,
-                            enableDuplicates: editor.isPageDuplicateEnabled,
+                            enableDuplicates: isPageDuplicate,
                             enableDeletes: isPageDelete,
                             currentPageID: editor.currentPageID
                         ),
@@ -606,7 +606,7 @@ struct PublicApiExamples: View {
                         validateSchema: validateSchema,
                         page: PageConfig(
                             navigation: editor.showPageNavigationView,
-                            enableDuplicates: editor.isPageDuplicateEnabled,
+                            enableDuplicates: isPageDuplicate,
                             enableDeletes: isPageDelete,
                             currentPageID: editor.currentPageID
                         ),

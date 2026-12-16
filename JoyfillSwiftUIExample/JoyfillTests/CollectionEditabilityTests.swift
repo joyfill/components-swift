@@ -10,6 +10,9 @@ import JoyfillModel
 
 final class CollectionEditabilityTests: XCTestCase {
 
+    /// Keeps helper-built editors alive past the view model under test (`documentEditor` is `weak`).
+    private var retainedEditors: [DocumentEditor] = []
+
     private let fileID = "685750ef698da1ab427761ba"
     private let pageID = "685750efeb612f4fac5819dd"
     private let collectionFieldID = "6857510fbfed1553e168161b"
@@ -51,6 +54,7 @@ final class CollectionEditabilityTests: XCTestCase {
                 display: DisplayConfig(singleClickRowEdit: singleClickRowEdit)
             )
         )
+        retainedEditors.append(documentEditor)
         let field = documentEditor.field(fieldID: collectionFieldID)
         let fieldHeaderModel = FieldHeaderModel(title: field?.title,
                                                 required: field?.required,
