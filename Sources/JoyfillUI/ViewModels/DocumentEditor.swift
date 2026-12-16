@@ -140,17 +140,20 @@ public struct DisplayConfig: Equatable, Sendable {
     public var singleClickRowEdit: Bool         // was `singleClickRowEdit`
     public var decorators: DecoratorConfig      // was `decoratorConfig`
     public var enableRowDuplicates: Bool        // SDK-level opt-in for row duplication
+    public var clearHiddenColumnsOnDuplicate: Bool // SDK-level opt-in: when duplicating a row, blank the copied cells of fully-hidden columns
     public var fullWidthGrid: Bool              // SDK-level opt-in: table/collection grid runs edge-to-edge by ignoring horizontal safe-area insets
     public var hideFooterInRowForm: Bool        // SDK-level opt-in: hide the form footer inside the row-form modal sheet
 
     public init(singleClickRowEdit: Bool = false,
                 decorators: DecoratorConfig = DecoratorConfig(),
                 enableRowDuplicates: Bool = false,
+                clearHiddenColumnsOnDuplicate: Bool = false,
                 fullWidthGrid: Bool = false,
                 hideFooterInRowForm: Bool = false) {
         self.singleClickRowEdit = singleClickRowEdit
         self.decorators = decorators
         self.enableRowDuplicates = enableRowDuplicates
+        self.clearHiddenColumnsOnDuplicate = clearHiddenColumnsOnDuplicate
         self.fullWidthGrid = fullWidthGrid
         self.hideFooterInRowForm = hideFooterInRowForm
     }
@@ -208,6 +211,7 @@ public class DocumentEditor: ObservableObject {
     private(set) var pageSheetHostStack: [UUID] = []
     public var singleClickRowEdit: Bool = false
     public var enableRowDuplicates: Bool = false
+    @Published public internal(set) var clearHiddenColumnsOnDuplicate: Bool = false
     @Published public internal(set) var fullWidthGrid: Bool = false
     @Published public internal(set) var hideFooterInRowForm: Bool = false
     /// Seeded from `DocumentEditorConfig` at init; runtime-settable, e.g.
@@ -248,6 +252,7 @@ public class DocumentEditor: ObservableObject {
                 self.showPageNavigationView = config.page.navigation
                 self.singleClickRowEdit = config.display.singleClickRowEdit
                 self.enableRowDuplicates = config.display.enableRowDuplicates
+                self.clearHiddenColumnsOnDuplicate = config.display.clearHiddenColumnsOnDuplicate
                 self.fullWidthGrid = config.display.fullWidthGrid
                 self.hideFooterInRowForm = config.display.hideFooterInRowForm
                 self.currentPageID = ""
@@ -269,6 +274,7 @@ public class DocumentEditor: ObservableObject {
         self.showPageNavigationView = config.page.navigation
         self.singleClickRowEdit = config.display.singleClickRowEdit
         self.enableRowDuplicates = config.display.enableRowDuplicates
+        self.clearHiddenColumnsOnDuplicate = config.display.clearHiddenColumnsOnDuplicate
         self.fullWidthGrid = config.display.fullWidthGrid
         self.hideFooterInRowForm = config.display.hideFooterInRowForm
         self.currentPageID = ""
@@ -791,6 +797,11 @@ extension DocumentEditor {
     /// Hides the form footer inside the row-form modal sheet when `true`. The footer still renders on all other screens.
     public func setHideFooterInRowForm(_ hidden: Bool) {
         runOnMain { self.hideFooterInRowForm = hidden }
+    }
+
+    /// Blanks copied cells of fully-hidden columns when duplicating a row (columns can opt out via `keepOnDuplicate`).
+    public func setClearHiddenColumnsOnDuplicate(_ clear: Bool) {
+        runOnMain { self.clearHiddenColumnsOnDuplicate = clear }
     }
 
     public func getFieldIdentifier(for fieldID: String) -> FieldIdentifier {

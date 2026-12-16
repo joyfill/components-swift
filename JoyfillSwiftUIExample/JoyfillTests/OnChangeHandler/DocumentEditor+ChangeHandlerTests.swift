@@ -3606,6 +3606,290 @@ extension DocumentEditorChangeHandlerTests {
         let nestedRow = "67ddd191ab6a428ea69c77ad"
         XCTAssertTrue(visibilityShouldShow(editor, rowID: nestedRow, schemaID: "67ddc5f5c2477e8457956fb4"))
     }
+
+    // MARK: - clearHiddenColumnsOnDuplicate
+
+    /// Builds a JoyDoc from JSON the same way real documents load, so cells/children are ValueUnion-backed.
+    private func docFromJSON(_ json: String) -> JoyDoc {
+        let data = json.data(using: .utf8)!
+        let dict = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+        return JoyDoc(dictionary: dict)
+    }
+
+    private func clearDupEditor(_ document: JoyDoc, clear: Bool, events: FormChangeEvent? = nil) -> DocumentEditor {
+        DocumentEditor(document: document, config: DocumentEditorConfig(events: events, validateSchema: false, display: DisplayConfig(enableRowDuplicates: true, clearHiddenColumnsOnDuplicate: clear)))
+    }
+
+    private var clearTableFieldID: String { "tableF" }
+    private var clearCollectionFieldID: String { "colF" }
+
+    /// Table with one row covering every column case. Logic column is driven by text field `driver` == "hide".
+    private func clearHiddenTableDoc() -> JoyDoc {
+        docFromJSON("""
+        {
+          "_id": "doc1",
+          "files": [{
+            "_id": "66a0fdb2acd89d30121053b9",
+            "pageOrder": ["66aa286569ad25c65517385e"],
+            "pages": [{
+              "_id": "66aa286569ad25c65517385e",
+              "name": "P1",
+              "fieldPositions": [
+                {"_id": "fpDriver", "type": "text", "field": "driver"},
+                {"_id": "fpTable", "type": "table", "field": "tableF"}
+              ]
+            }]
+          }],
+          "fields": [
+            {"_id": "driver", "type": "text", "identifier": "field_driver", "value": "hide", "file": "66a0fdb2acd89d30121053b9"},
+            {
+              "_id": "tableF", "type": "table", "identifier": "field_tableF", "file": "66a0fdb2acd89d30121053b9",
+              "tableColumnOrder": ["cVisible","cStatic","cLogic","cCell","cMobile","cKeep","cFormula"],
+              "rowOrder": ["row1"],
+              "tableColumns": [
+                {"_id": "cVisible", "type": "text", "title": "Visible"},
+                {"_id": "cStatic", "type": "text", "title": "Static", "hidden": true},
+                {"_id": "cLogic", "type": "text", "title": "Logic", "logic": {"action": "hide", "eval": "and", "conditions": [{"field": "driver", "condition": "=", "value": "hide"}]}},
+                {"_id": "cCell", "type": "text", "title": "Cell", "cellsHidden": true, "cellVisibilityLogic": {"action": "hide", "eval": "and", "conditions": [{"column": "cVisible", "condition": "=", "value": "x"}]}},
+                {"_id": "cMobile", "type": "text", "title": "Mobile", "hiddenViews": ["mobile"]},
+                {"_id": "cKeep", "type": "text", "title": "Keep", "hidden": true, "keepOnDuplicate": true},
+                {"_id": "cFormula", "type": "text", "title": "Formula", "hidden": true}
+              ],
+              "value": [
+                {"_id": "row1", "cells": {"cVisible": "vis", "cStatic": "stat", "cLogic": "log", "cCell": "cell", "cMobile": "mob", "cKeep": "kept", "cFormula": "=1 + 1"}}
+              ]
+            }
+          ]
+        }
+        """)
+    }
+
+    /// Collection: one root row (+ nested child) covering root and nested column cases at every level.
+    private func clearHiddenCollectionDoc() -> JoyDoc {
+        docFromJSON("""
+        {
+          "_id": "doc1",
+          "files": [{
+            "_id": "66a0fdb2acd89d30121053b9",
+            "pageOrder": ["66aa286569ad25c65517385e"],
+            "pages": [{
+              "_id": "66aa286569ad25c65517385e",
+              "name": "P1",
+              "fieldPositions": [
+                {"_id": "fpDriver", "type": "text", "field": "driver"},
+                {"_id": "fpCol", "type": "collection", "field": "colF"}
+              ]
+            }]
+          }],
+          "fields": [
+            {"_id": "driver", "type": "text", "identifier": "field_driver", "value": "hide", "file": "66a0fdb2acd89d30121053b9"},
+            {
+              "_id": "colF", "type": "collection", "identifier": "field_colF", "file": "66a0fdb2acd89d30121053b9",
+              "schema": {
+                "rootS": {"root": true, "title": "Root", "children": ["nestS"], "tableColumns": [
+                  {"_id": "rcVisible", "type": "text", "title": "RVisible"},
+                  {"_id": "rcStatic", "type": "text", "title": "RStatic", "hidden": true},
+                  {"_id": "rcLogic", "type": "text", "title": "RLogic", "logic": {"action": "hide", "eval": "and", "conditions": [{"field": "driver", "condition": "=", "value": "hide"}]}},
+                  {"_id": "rcKeep", "type": "text", "title": "RKeep", "hidden": true, "keepOnDuplicate": true},
+                  {"_id": "rcFormula", "type": "text", "title": "RFormula", "hidden": true}
+                ]},
+                "nestS": {"title": "Nested", "children": [], "tableColumns": [
+                  {"_id": "ncVisible", "type": "text", "title": "NVisible"},
+                  {"_id": "ncStatic", "type": "text", "title": "NStatic", "hidden": true},
+                  {"_id": "ncKeep", "type": "text", "title": "NKeep", "hidden": true, "keepOnDuplicate": true}
+                ]}
+              },
+              "value": [
+                {"_id": "rrow1", "cells": {"rcVisible": "rvis", "rcStatic": "rstat", "rcLogic": "rlog", "rcKeep": "rkept", "rcFormula": "=2 + 2"},
+                 "children": {"nestS": {"value": [
+                   {"_id": "nrow1", "cells": {"ncVisible": "nvis", "ncStatic": "nstat", "ncKeep": "nkept"}, "children": {}}
+                 ]}}}
+              ]
+            }
+          ]
+        }
+        """)
+    }
+
+    private func clearTableFieldIdentifier() -> FieldIdentifier {
+        FieldIdentifier(fieldID: clearTableFieldID, pageID: pageID, fileID: fileID)
+    }
+
+    /// The row inserted right after `row1` by a table duplicate.
+    private func duplicatedTableRow(_ editor: DocumentEditor) -> ValueElement? {
+        let field = editor.field(fieldID: clearTableFieldID)
+        guard let newID = field?.rowOrder?[1] else { return nil }
+        return field?.valueToValueElements?.first { $0.id == newID }
+    }
+
+    // MARK: Table — flag OFF copies everything (baseline unchanged)
+
+    func testClearOffTableCopiesAllColumnsIncludingHidden() {
+        let editor = clearDupEditor(clearHiddenTableDoc(), clear: false)
+        _ = editor.duplicateRows(rowIDs: ["row1"], fieldIdentifier: clearTableFieldIdentifier())
+        let row = duplicatedTableRow(editor)
+        XCTAssertNotNil(row)
+        XCTAssertEqual(row?.cells?["cVisible"]?.text, "vis")
+        XCTAssertEqual(row?.cells?["cStatic"]?.text, "stat")
+        XCTAssertEqual(row?.cells?["cLogic"]?.text, "log")
+        XCTAssertEqual(row?.cells?["cCell"]?.text, "cell")
+        XCTAssertEqual(row?.cells?["cMobile"]?.text, "mob")
+        XCTAssertEqual(row?.cells?["cKeep"]?.text, "kept")
+        XCTAssertEqual(row?.cells?["cFormula"]?.text, "=1 + 1")
+    }
+
+    // MARK: Table — flag ON clears only fully-hidden columns
+
+    func testClearOnTableClearsStaticHiddenColumn() {
+        let editor = clearDupEditor(clearHiddenTableDoc(), clear: true)
+        _ = editor.duplicateRows(rowIDs: ["row1"], fieldIdentifier: clearTableFieldIdentifier())
+        XCTAssertNil(duplicatedTableRow(editor)?.cells?["cStatic"], "hidden:true column must be blank in the copy")
+    }
+
+    func testClearOnTableClearsLogicHiddenColumn() {
+        let editor = clearDupEditor(clearHiddenTableDoc(), clear: true)
+        _ = editor.duplicateRows(rowIDs: ["row1"], fieldIdentifier: clearTableFieldIdentifier())
+        XCTAssertNil(duplicatedTableRow(editor)?.cells?["cLogic"], "column hidden by column logic must be blank in the copy")
+    }
+
+    func testClearOnTableClearsFormulaInHiddenCell() {
+        let editor = clearDupEditor(clearHiddenTableDoc(), clear: true)
+        _ = editor.duplicateRows(rowIDs: ["row1"], fieldIdentifier: clearTableFieldIdentifier())
+        XCTAssertNil(duplicatedTableRow(editor)?.cells?["cFormula"], "a formula stored in a hidden cell must be cleared")
+    }
+
+    func testClearOnTableKeepsVisibleColumn() {
+        let editor = clearDupEditor(clearHiddenTableDoc(), clear: true)
+        _ = editor.duplicateRows(rowIDs: ["row1"], fieldIdentifier: clearTableFieldIdentifier())
+        XCTAssertEqual(duplicatedTableRow(editor)?.cells?["cVisible"]?.text, "vis")
+    }
+
+    func testClearOnTableKeepsIndividuallyHiddenCells() {
+        let editor = clearDupEditor(clearHiddenTableDoc(), clear: true)
+        _ = editor.duplicateRows(rowIDs: ["row1"], fieldIdentifier: clearTableFieldIdentifier())
+        XCTAssertEqual(duplicatedTableRow(editor)?.cells?["cCell"]?.text, "cell", "cellsHidden / cellVisibilityLogic in a visible column is copied")
+    }
+
+    func testClearOnTableKeepsHiddenViewsColumn() {
+        let editor = clearDupEditor(clearHiddenTableDoc(), clear: true)
+        _ = editor.duplicateRows(rowIDs: ["row1"], fieldIdentifier: clearTableFieldIdentifier())
+        XCTAssertEqual(duplicatedTableRow(editor)?.cells?["cMobile"]?.text, "mob", "column hidden only by hiddenViews is copied")
+    }
+
+    func testClearOnTableKeepsKeepOnDuplicateColumn() {
+        let editor = clearDupEditor(clearHiddenTableDoc(), clear: true)
+        _ = editor.duplicateRows(rowIDs: ["row1"], fieldIdentifier: clearTableFieldIdentifier())
+        XCTAssertEqual(duplicatedTableRow(editor)?.cells?["cKeep"]?.text, "kept", "hidden column with keepOnDuplicate:true is copied")
+    }
+
+    func testClearOnTableLeavesOriginalRowUntouched() {
+        let editor = clearDupEditor(clearHiddenTableDoc(), clear: true)
+        _ = editor.duplicateRows(rowIDs: ["row1"], fieldIdentifier: clearTableFieldIdentifier())
+        let original = editor.field(fieldID: clearTableFieldID)?.valueToValueElements?.first { $0.id == "row1" }
+        XCTAssertEqual(original?.cells?["cStatic"]?.text, "stat", "the source row must keep its hidden values")
+        XCTAssertEqual(original?.cells?["cFormula"]?.text, "=1 + 1")
+    }
+
+    // MARK: Table — bulk (quantity > 1 and multiple rows)
+
+    func testClearOnTableBulkQuantityClearsEveryCopy() {
+        let editor = clearDupEditor(clearHiddenTableDoc(), clear: true)
+        _ = editor.duplicateRows(rowIDs: ["row1"], quantity: 3, fieldIdentifier: clearTableFieldIdentifier())
+        let field = editor.field(fieldID: clearTableFieldID)
+        let copies = (field?.rowOrder?.dropFirst() ?? []).compactMap { id in field?.valueToValueElements?.first { $0.id == id } }
+        XCTAssertEqual(copies.count, 3)
+        for copy in copies {
+            XCTAssertNil(copy.cells?["cStatic"])
+            XCTAssertNil(copy.cells?["cLogic"])
+            XCTAssertNil(copy.cells?["cFormula"])
+            XCTAssertEqual(copy.cells?["cVisible"]?.text, "vis")
+            XCTAssertEqual(copy.cells?["cKeep"]?.text, "kept")
+        }
+    }
+
+    // MARK: Table — change payload reflects cleared cells
+
+    func testClearOnTableRowCreatePayloadOmitsClearedCells() {
+        var captured: [Change] = []
+        let events = CaptureChangeHandler { changes, _ in captured.append(contentsOf: changes) }
+        let editor = clearDupEditor(clearHiddenTableDoc(), clear: true, events: events)
+        captured.removeAll()
+
+        _ = editor.duplicateRows(rowIDs: ["row1"], quantity: 1, fieldIdentifier: clearTableFieldIdentifier())
+
+        let rowCreate = captured.first { $0.target == "field.value.rowCreate" }
+        let cells = (rowCreate?.change?["row"] as? [String: Any])?["cells"] as? [String: Any]
+        XCTAssertNotNil(cells, "rowCreate payload must carry the row's cells")
+        XCTAssertNil(cells?["cStatic"], "payload must omit the cleared hidden cell")
+        XCTAssertNil(cells?["cFormula"], "payload must omit the cleared formula cell")
+        XCTAssertNotNil(cells?["cVisible"], "payload keeps visible cells")
+        XCTAssertNotNil(cells?["cKeep"], "payload keeps keepOnDuplicate cells")
+    }
+
+    func testClearOnTableBulkRowCreatePayloadOmitsClearedCells() {
+        var captured: [Change] = []
+        let events = CaptureChangeHandler { changes, _ in captured.append(contentsOf: changes) }
+        let editor = clearDupEditor(clearHiddenTableDoc(), clear: true, events: events)
+        captured.removeAll()
+
+        _ = editor.duplicateRows(rowIDs: ["row1"], quantity: 2, fieldIdentifier: clearTableFieldIdentifier())
+
+        let bulk = captured.first { $0.target == "field.value.bulkRowCreate" }
+        let rows = bulk?.change?["rows"] as? [[String: Any]]
+        XCTAssertEqual(rows?.count, 2)
+        for entry in rows ?? [] {
+            let cells = (entry["row"] as? [String: Any])?["cells"] as? [String: Any]
+            XCTAssertNil(cells?["cStatic"], "each bulk entry omits the cleared hidden cell")
+            XCTAssertNotNil(cells?["cVisible"], "each bulk entry keeps visible cells")
+        }
+    }
+
+    // MARK: Collection — flag OFF copies everything at every level
+
+    func testClearOffCollectionCopiesAllColumns() {
+        let editor = clearDupEditor(clearHiddenCollectionDoc(), clear: false)
+        let result = editor.duplicateNestedRows(selectedRowIds: ["rrow1"], includeChildren: true, fieldIdentifier: FieldIdentifier(fieldID: clearCollectionFieldID, pageID: pageID, fileID: fileID), rootSchemaKey: "rootS", nestedKey: "rootS", parentRowId: "")
+        let dup = result.0[1]
+        XCTAssertEqual(dup?.cells?["rcStatic"]?.text, "rstat")
+        XCTAssertEqual(dup?.cells?["rcLogic"]?.text, "rlog")
+        XCTAssertEqual(dup?.cells?["rcFormula"]?.text, "=2 + 2")
+        let nested = dup?.childrens?["nestS"]?.valueToValueElements?.first
+        XCTAssertEqual(nested?.cells?["ncStatic"]?.text, "nstat")
+    }
+
+    // MARK: Collection — flag ON clears root AND nested hidden columns (every level)
+
+    func testClearOnCollectionClearsRootHiddenColumns() {
+        let editor = clearDupEditor(clearHiddenCollectionDoc(), clear: true)
+        let result = editor.duplicateNestedRows(selectedRowIds: ["rrow1"], includeChildren: true, fieldIdentifier: FieldIdentifier(fieldID: clearCollectionFieldID, pageID: pageID, fileID: fileID), rootSchemaKey: "rootS", nestedKey: "rootS", parentRowId: "")
+        let dup = result.0[1]
+        XCTAssertNil(dup?.cells?["rcStatic"], "root hidden:true column cleared")
+        XCTAssertNil(dup?.cells?["rcLogic"], "root logic-hidden column cleared")
+        XCTAssertNil(dup?.cells?["rcFormula"], "root hidden formula cell cleared")
+        XCTAssertEqual(dup?.cells?["rcVisible"]?.text, "rvis", "root visible column kept")
+        XCTAssertEqual(dup?.cells?["rcKeep"]?.text, "rkept", "root keepOnDuplicate column kept")
+    }
+
+    func testClearOnCollectionClearsNestedHiddenColumns() {
+        let editor = clearDupEditor(clearHiddenCollectionDoc(), clear: true)
+        let result = editor.duplicateNestedRows(selectedRowIds: ["rrow1"], includeChildren: true, fieldIdentifier: FieldIdentifier(fieldID: clearCollectionFieldID, pageID: pageID, fileID: fileID), rootSchemaKey: "rootS", nestedKey: "rootS", parentRowId: "")
+        let nested = result.0[1]?.childrens?["nestS"]?.valueToValueElements?.first
+        XCTAssertNotNil(nested, "nested child row must be copied")
+        XCTAssertNil(nested?.cells?["ncStatic"], "nested hidden:true column cleared at its own level")
+        XCTAssertEqual(nested?.cells?["ncVisible"]?.text, "nvis", "nested visible column kept")
+        XCTAssertEqual(nested?.cells?["ncKeep"]?.text, "nkept", "nested keepOnDuplicate column kept")
+    }
+
+    func testClearOnCollectionBulkQuantityClearsEveryCopy() {
+        let editor = clearDupEditor(clearHiddenCollectionDoc(), clear: true)
+        let result = editor.duplicateNestedRows(selectedRowIds: ["rrow1"], quantity: 2, includeChildren: true, fieldIdentifier: FieldIdentifier(fieldID: clearCollectionFieldID, pageID: pageID, fileID: fileID), rootSchemaKey: "rootS", nestedKey: "rootS", parentRowId: "")
+        XCTAssertEqual(result.0.count, 2, "two copies created")
+        for (_, dup) in result.0 {
+            XCTAssertNil(dup.cells?["rcStatic"])
+            XCTAssertEqual(dup.cells?["rcVisible"]?.text, "rvis")
+            XCTAssertNil(dup.childrens?["nestS"]?.valueToValueElements?.first?.cells?["ncStatic"])
+        }
+    }
 }
 
 private final class CaptureChangeHandler: FormChangeEvent {
