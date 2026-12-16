@@ -144,7 +144,8 @@ extension DocumentEditor {
         guard var lastRowOrder = fieldMap[fieldId]?.rowOrder else {
             return ([:], [])
         }
-        
+        let tableColumns = field(fieldID: fieldId)?.tableColumns ?? []
+
         var changes = [Int: ValueElement]()
 
         for rowID in rowIDs {
@@ -156,6 +157,8 @@ extension DocumentEditor {
                 Log("Row order index not found for: \(rowID)", type: .error)
                 continue
             }
+            // Blank the copied cells of fully-hidden columns (no-op unless the option is enabled).
+            clearHiddenColumnCells(in: &element, columns: tableColumns)
 
             for offset in 0..<copies {
                 let newRowID = generateObjectId()
@@ -190,11 +193,13 @@ extension DocumentEditor {
         let copies = max(quantity, 1)
         var targetRows = [TargetRowModel]()
         var changes = [Int: ValueElement]()
-        
+        // Per-schema columns used to clear hidden-column cells at every nesting level.
+        let schema = field(fieldID: fieldId)?.schema
+
         for rowId in selectedRowIds {
             if let index = elements.firstIndex(where: { $0.id == rowId }) {
                 for offset in 0..<copies {
-                    let duplicate = duplicateValueElement(elements[index], includeChildren: includeChildren)
+                    let duplicate = duplicateValueElement(elements[index], includeChildren: includeChildren, schemaKey: rootSchemaKey, schema: schema)
                     guard let duplicateID = duplicate.id else {
                         Log("Could not find id for duplicate row", type: .error)
                         continue
@@ -205,7 +210,7 @@ extension DocumentEditor {
                     changes[insertAt] = duplicate
                 }
             } else {
-                let targets = duplicateNestedRow(rowId: rowId, quantity: copies, includeChildren: includeChildren, insertAtEnd: insertAtEnd, in: &elements, changes: &changes)
+                let targets = duplicateNestedRow(rowId: rowId, quantity: copies, includeChildren: includeChildren, insertAtEnd: insertAtEnd, in: &elements, changes: &changes, schemaKey: rootSchemaKey, schema: schema)
                 targetRows.append(contentsOf: targets)
             }
         }
@@ -224,13 +229,13 @@ extension DocumentEditor {
         return (changes, elements)
     }
 
-    private func duplicateNestedRow(rowId: String, quantity: Int = 1, includeChildren: Bool = true, insertAtEnd: Bool = false, in elements: inout [ValueElement], changes: inout [Int: ValueElement]) -> [TargetRowModel] {
+    private func duplicateNestedRow(rowId: String, quantity: Int = 1, includeChildren: Bool = true, insertAtEnd: Bool = false, in elements: inout [ValueElement], changes: inout [Int: ValueElement], schemaKey: String? = nil, schema: [String: Schema]? = nil) -> [TargetRowModel] {
         let copies = max(quantity, 1)
         for i in 0..<elements.count {
             if elements[i].id == rowId {
                 var targets = [TargetRowModel]()
                 for offset in 0..<copies {
-                    let duplicate = duplicateValueElement(elements[i], includeChildren: includeChildren)
+                    let duplicate = duplicateValueElement(elements[i], includeChildren: includeChildren, schemaKey: schemaKey, schema: schema)
                     guard let duplicateID = duplicate.id else {
                         Log("Could not find id for duplicate row", type: .error)
                         continue
@@ -245,7 +250,7 @@ extension DocumentEditor {
             if var children = elements[i].childrens {
                 for key in children.keys {
                     if var nestedElements = children[key]?.valueToValueElements {
-                        let nestedTargets = duplicateNestedRow(rowId: rowId, quantity: copies, includeChildren: includeChildren, insertAtEnd: insertAtEnd, in: &nestedElements, changes: &changes)
+                        let nestedTargets = duplicateNestedRow(rowId: rowId, quantity: copies, includeChildren: includeChildren, insertAtEnd: insertAtEnd, in: &nestedElements, changes: &changes, schemaKey: key, schema: schema)
                         if !nestedTargets.isEmpty {
                             children[key]?.value = ValueUnion.valueElementArray(nestedElements)
                             elements[i].childrens = children
@@ -258,15 +263,21 @@ extension DocumentEditor {
         return []
     }
 
-    func duplicateValueElement(_ element: ValueElement, includeChildren: Bool = true) -> ValueElement {
+    func duplicateValueElement(_ element: ValueElement, includeChildren: Bool = true, schemaKey: String? = nil, schema: [String: Schema]? = nil) -> ValueElement {
         var duplicate = element
         duplicate.id = generateObjectId()
+
+        // Clear this level's hidden-column cells using its own schema's columns.
+        if let schemaKey = schemaKey, let columns = schema?[schemaKey]?.tableColumns {
+            clearHiddenColumnCells(in: &duplicate, columns: columns)
+        }
 
         if includeChildren {
             if var children = duplicate.childrens {
                 for key in children.keys {
                     if let nestedElements = children[key]?.valueToValueElements {
-                        let newNestedElements = nestedElements.map { duplicateValueElement($0, includeChildren: includeChildren) }
+                        // Each child key is its own schema key, so clearing uses that schema's columns.
+                        let newNestedElements = nestedElements.map { duplicateValueElement($0, includeChildren: includeChildren, schemaKey: key, schema: schema) }
                         children[key]?.value = ValueUnion.valueElementArray(newNestedElements)
                     }
                 }
@@ -282,6 +293,20 @@ extension DocumentEditor {
         }
         
         return duplicate
+    }
+
+    /// Blanks a duplicated row's cells for fully-hidden columns (no-op unless the option is on, skips `keepOnDuplicate`).
+    func clearHiddenColumnCells(in element: inout ValueElement, columns: [FieldTableColumn]) {
+        guard clearHiddenColumnsOnDuplicate else { return }
+        guard var cells = element.cells else { return }
+        for column in columns {
+            guard let columnID = column.id else { continue }
+            if column.keepOnDuplicate ?? false { continue }
+            if conditionalLogicHandler.isColumnHiddenForDuplicate(column: column) {
+                cells[columnID] = nil
+            }
+        }
+        element.cells = cells
     }
 
 
