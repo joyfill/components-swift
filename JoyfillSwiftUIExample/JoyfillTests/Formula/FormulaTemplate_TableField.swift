@@ -118,6 +118,74 @@ class TestFormulaTemplate_TableField: XCTestCase {
         print("   • The context update implementation is successful ✅")
     }
 
+    // MARK: - Formula write guard
+
+    private let guardFileID = "66a0fdb2acd89d30121053b9"
+    private let guardPageID = "66aa286569ad25c65517385e"
+    private let guardTableID = "guard_table_001"
+    private let colA = "col_a"
+    private let colB = "col_b"
+
+    /// Builds a document with one table field that carries a document formula on its `value`.
+    /// `expression` is the formula the table points at.
+    private func buildGuardDocument(expression: String) -> JoyDoc {
+        let columns = [colA, colB].map { id -> FieldTableColumn in
+            FieldTableColumn(dictionary: ["_id": id, "type": "text", "title": id, "width": 0, "identifier": "field_column_\(id)"])
+        }
+        let rows = [
+            ValueElement(dictionary: ["_id": "row1", "cells": [colA: "A1", colB: "B1"]]),
+            ValueElement(dictionary: ["_id": "row2", "cells": [colA: "A2", colB: "B2"]])
+        ]
+
+        var field = JoyDocField()
+        field.type = "table"
+        field.id = guardTableID
+        field.identifier = "field_\(guardTableID)"
+        field.title = "Guard Table"
+        field.file = guardFileID
+        field.tableColumns = columns
+        field.tableColumnOrder = [colA, colB]
+        field.rowOrder = ["row1", "row2"]
+        field.value = .valueElementArray(rows)
+        // Point the table's value at a document formula; without the guard this write would
+        // flatten the rows to strings or (on failure) empty the table.
+        field.formulas = [AppliedFormula(dictionary: ["_id": "applied_fTable", "formula": "fTable", "key": "value"])]
+
+        var document = JoyDoc()
+            .setDocument()
+            .setFile()
+            .setMobileView()
+            .setPageFieldInMobileView()
+            .setPageField()
+        document.fields.append(field)
+        document = document.setFieldPositionToPage(pageId: guardPageID, idAndTypes: [guardTableID: .table])
+        document.formulas = [Formula(dictionary: ["_id": "fTable", "type": "calc", "expression": expression])]
+        return document
+    }
+
+    /// An array-returning formula must NOT overwrite a table's structured rows with plain strings.
+    func testArrayFormulaDoesNotCorruptTableRows() throws {
+        let document = buildGuardDocument(expression: "[\"X\", \"Y\", \"Z\"]")
+        let editor = DocumentEditor(document: document, config: DocumentEditorConfig(validateSchema: false))
+
+        let value = editor.field(fieldID: guardTableID)?.value
+        let rows = try XCTUnwrap(value?.valueElements, "Table value must stay a row array, not be flattened to strings")
+        XCTAssertEqual(rows.count, 2, "Guard must leave the original rows untouched")
+        XCTAssertEqual(rows.compactMap { $0.id }, ["row1", "row2"], "Row ids and order must be unchanged")
+        XCTAssertEqual(rows.first?.cells?[colA]?.text, "A1", "Cell values must be unchanged")
+        XCTAssertEqual(rows.last?.cells?[colB]?.text, "B2", "Cell values must be unchanged")
+    }
+
+    /// A failing formula must NOT empty the table via the default `.array([])` write.
+    func testFailingFormulaDoesNotEmptyTable() throws {
+        let document = buildGuardDocument(expression: "nonexistentField.value")
+        let editor = DocumentEditor(document: document, config: DocumentEditorConfig(validateSchema: false))
+
+        let value = editor.field(fieldID: guardTableID)?.value
+        let rows = try XCTUnwrap(value?.valueElements, "Table value must stay a row array")
+        XCTAssertEqual(rows.count, 2, "Guard must keep the original rows even when the formula fails")
+    }
+
 }
 
 func sampleJSONDocument(fileName: String = "Joydocjson") -> JoyDoc {
