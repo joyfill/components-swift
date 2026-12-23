@@ -1972,6 +1972,11 @@ class JoyfillDocContext: EvaluationContext {
         // Note: Currently this only handles the "value" property
         // In the future, this would need to be extended to handle other properties like "hidden", "valid", etc.
         if key == "value" {
+            // Formulas can't write table/collection values yet; drop the write and warn until the row-level write path ships.
+            if field.fieldType == .table || field.fieldType == .collection {
+                Log("⚠️ Field type '\(field.fieldType)' does not support formula write operations", type: .warning)
+                return
+            }
             // Number only: dropdown and multiSelect writes convert text to option ids, so equal text still needs the write.
             if field.fieldType == .number, isSameValue(field.value, valueUnion) { return }
             Log("🔧 Calling docProvider.updateValue for \(identifier)", type: .debug)
