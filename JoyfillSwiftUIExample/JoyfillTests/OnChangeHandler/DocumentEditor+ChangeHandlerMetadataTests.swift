@@ -330,6 +330,182 @@ final class DocumentEditorChangeHandlerMetadataTests: XCTestCase {
         XCTAssertEqual(row?.metadata?.dictionary["linkedRowId"] as? String, "source_coll_row_1")
     }
 
+    // MARK: - In-app cell edit must preserve existing row metadata (ServiceTrade bug)
+
+    /// A table row that already carries metadata must keep it when a user edits one of its
+    /// cells in the rendered table (the `cellDidChange` -> `changeCell` path, which passes no
+    /// metadata). This reproduces the ServiceTrade report: metadata lost on a table row edit.
+    func testTableRowMetadataPreservedOnInAppCellEdit() {
+        let document = createTestDocument()
+        let editor = documentEditor(document: document)
+
+        // Seed row-level metadata via the known-good rowUpdate path.
+        let seed = Change(
+            v: 1,
+            sdk: "swift",
+            target: "field.value.rowUpdate",
+            _id: editor.documentID ?? "",
+            identifier: editor.documentIdentifier,
+            fileId: fileID,
+            pageId: pageID,
+            fieldId: tableFieldID,
+            fieldIdentifier: editor.field(fieldID: tableFieldID)?.identifier,
+            fieldPositionId: tableFieldPositionId,
+            change: [
+                "rowId": existingRowId,
+                "row": [
+                    "_id": existingRowId,
+                    "cells": [textColumnID: "Seeded"],
+                    "metadata": [
+                        "linkType": "tableRowToField",
+                        "linkedPageId": "page_seed",
+                        "activityDate": "2026-01-15"
+                    ]
+                ]
+            ],
+            createdOn: Date().timeIntervalSince1970
+        )
+        editor.change(changes: [seed])
+        waitForMainQueue()
+        XCTAssertEqual(editor.field(fieldID: tableFieldID)?.valueToValueElements?.first(where: { $0.id == existingRowId })?.metadata?.dictionary["activityDate"] as? String, "2026-01-15", "precondition: row should carry metadata before the cell edit")
+
+        // Build a live view model and simulate a user editing the text cell (no metadata passed).
+        let vm = createTableViewModel(documentEditor: editor)
+        waitForMainQueue()
+        let colIndex = vm.tableDataModel.tableColumns.firstIndex(where: { $0.id == textColumnID }) ?? 0
+        guard var editedCell = vm.tableDataModel.filteredcellModels
+            .first(where: { $0.rowID == existingRowId })?
+            .cells.first(where: { $0.data.id == textColumnID })?.data else {
+            return XCTFail("text cell not found for the seeded row")
+        }
+        editedCell.title = "Edited in app"
+        _ = vm.cellDidChange(rowId: existingRowId, colIndex: colIndex, cellDataModel: editedCell, isNestedCell: false, callOnChange: false)
+        waitForMainQueue()
+
+        let row = editor.field(fieldID: tableFieldID)?.valueToValueElements?.first(where: { $0.id == existingRowId })
+        XCTAssertEqual(row?.cells?[textColumnID]?.text, "Edited in app", "the cell edit should have been applied")
+        XCTAssertNotNil(row?.metadata, "in-app table cell edit must preserve the row's metadata")
+        XCTAssertEqual(row?.metadata?.dictionary["activityDate"] as? String, "2026-01-15", "row metadata must survive a table cell edit")
+    }
+
+    /// Same scenario for a collection row: editing a cell must keep the row's metadata.
+    func testCollectionRowMetadataPreservedOnInAppCellEdit() async throws {
+        let document = createTestDocument()
+        let editor = documentEditor(document: document)
+        let vm = try await createCollectionViewModel(documentEditor: editor)
+        sleep(2)
+
+        // Seed row-level metadata via the known-good rowUpdate path.
+        let seed = Change(
+            v: 1,
+            sdk: "swift",
+            target: "field.value.rowUpdate",
+            _id: editor.documentID ?? "",
+            identifier: editor.documentIdentifier,
+            fileId: fileID,
+            pageId: pageID,
+            fieldId: collectionFieldID,
+            fieldIdentifier: editor.field(fieldID: collectionFieldID)?.identifier,
+            fieldPositionId: collectionFieldPositionId,
+            change: [
+                "rowId": collectionExistingRowId,
+                "schemaId": collectionSchemaId,
+                "parentPath": "",
+                "row": [
+                    "_id": collectionExistingRowId,
+                    "cells": [collectionTextColumnID: "Seeded"],
+                    "metadata": [
+                        "linkType": "collectionRowToField",
+                        "linkedPageId": "page_seed",
+                        "activityDate": "2026-01-15"
+                    ]
+                ]
+            ],
+            createdOn: Date().timeIntervalSince1970
+        )
+        editor.change(changes: [seed])
+        waitForMainQueue()
+        XCTAssertEqual(editor.field(fieldID: collectionFieldID)?.valueToValueElements?.first(where: { $0.id == collectionExistingRowId })?.metadata?.dictionary["activityDate"] as? String, "2026-01-15", "precondition: collection row should carry metadata before the cell edit")
+
+        let colIndex = vm.tableDataModel.tableColumns.firstIndex(where: { $0.id == collectionTextColumnID }) ?? 0
+        guard var editedCell = vm.tableDataModel.filteredcellModels
+            .first(where: { $0.rowID == collectionExistingRowId })?
+            .cells.first(where: { $0.data.id == collectionTextColumnID })?.data else {
+            return XCTFail("text cell not found for the seeded collection row")
+        }
+        editedCell.title = "Edited in app"
+        vm.cellDidChange(rowId: collectionExistingRowId, colIndex: colIndex, cellDataModel: editedCell, isNestedCell: false)
+        waitForMainQueue()
+
+        let row = editor.field(fieldID: collectionFieldID)?.valueToValueElements?.first(where: { $0.id == collectionExistingRowId })
+        XCTAssertNotNil(row?.metadata, "in-app collection cell edit must preserve the row's metadata")
+        XCTAssertEqual(row?.metadata?.dictionary["activityDate"] as? String, "2026-01-15", "collection row metadata must survive a cell edit")
+    }
+
+    /// Nested collection row: editing a cell in a row that lives inside another row's
+    /// `childrens` must keep that nested row's metadata.
+    func testNestedCollectionRowMetadataPreservedOnInAppCellEdit() async throws {
+        let document = createTestDocument()
+        let editor = documentEditor(document: document)
+        let vm = try await createCollectionViewModel(documentEditor: editor)
+        sleep(2)
+
+        let nestedSchemaID = "685753949107b403e2e4a949"   // "Depth 2" child schema
+        let nestedTextCol = "68575394ffa57501fba78c4c"     // "Text D2"
+        let rootRowID = "nested_meta_root_row"
+        let nestedRowID = "nested_meta_child_row"
+
+        // Create a root row, then a nested child row that carries metadata.
+        vm.addRow(with: rootRowID, and: [collectionTextColumnID: .string("Root")], shouldSendEvent: false)
+        vm.addRowWithIndex(
+            with: nestedRowID,
+            and: [nestedTextCol: .string("Nested")],
+            metadata: Metadata(dictionary: [
+                "linkType": "collectionRowToField",
+                "linkedPageId": "page_seed",
+                "activityDate": "2026-01-15"
+            ]),
+            shouldSendEvent: false,
+            index: nil,
+            nestedKey: nestedSchemaID,
+            parentRowID: rootRowID
+        )
+        waitForMainQueue()
+
+        XCTAssertEqual(vm.rowToValueElementMap[nestedRowID]?.metadata?.dictionary["activityDate"] as? String, "2026-01-15", "precondition: nested row should carry metadata before the cell edit")
+
+        // In-app edit of the nested text cell (no metadata passed).
+        let nestedCols = vm.tableDataModel.filterTableColumns(key: nestedSchemaID)
+        guard let nestedRowElement = vm.rowToValueElementMap[nestedRowID] else {
+            return XCTFail("nested row not found in rowToValueElementMap")
+        }
+        let nestedCells = vm.tableDataModel.buildAllCellsForNestedRow(tableColumns: nestedCols, nestedRowElement, schemaKey: nestedSchemaID)
+        guard var editedCell = nestedCells.first(where: { $0.id == nestedTextCol }) else {
+            return XCTFail("nested text cell not found")
+        }
+        editedCell.title = "Edited nested in app"
+        vm.cellDidChange(rowId: nestedRowID, colIndex: 0, cellDataModel: editedCell, isNestedCell: true, schemaKey: nestedSchemaID)
+        waitForMainQueue()
+
+        let nestedAfter = findNestedRow(in: editor.field(fieldID: collectionFieldID)?.valueToValueElements ?? [], rowID: nestedRowID)
+        XCTAssertEqual(nestedAfter?.cells?[nestedTextCol]?.text, "Edited nested in app", "the nested cell edit should have been applied")
+        XCTAssertNotNil(nestedAfter?.metadata, "in-app nested collection cell edit must preserve the row's metadata")
+        XCTAssertEqual(nestedAfter?.metadata?.dictionary["activityDate"] as? String, "2026-01-15", "nested collection row metadata must survive a cell edit")
+    }
+
+    /// Depth-first search for a row by id, descending through every row's `childrens`.
+    private func findNestedRow(in elements: [ValueElement], rowID: String) -> ValueElement? {
+        for element in elements {
+            if element.id == rowID { return element }
+            for (_, child) in element.childrens ?? [:] {
+                if let found = findNestedRow(in: child.valueToValueElements ?? [], rowID: rowID) {
+                    return found
+                }
+            }
+        }
+        return nil
+    }
+
     private func createTableViewModel(documentEditor: DocumentEditor) -> TableViewModel {
         let field = documentEditor.field(fieldID: tableFieldID)
         let fieldHeaderModel = FieldHeaderModel(title: field?.title, required: field?.required, tipDescription: field?.tipDescription, tipTitle: field?.tipTitle, tipVisible: field?.tipVisible, visibleLimitInFields: documentEditor.decoratorConfig.visibleLimitInFields)
