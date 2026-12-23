@@ -1767,11 +1767,16 @@ extension DocumentEditor {
                 cells.removeValue(forKey: cellDataModelId)
             }
             updateTimeZoneIfNeeded(&elements[index])
-            elements[index].metadata = metadata
+            // Preserve existing row metadata on a plain cell edit (nil); only overwrite when supplied.
+            if let metadata = metadata {
+                elements[index].metadata = metadata
+            }
             elements[index].cells = cells
         } else if let newCell = newCell {
             updateTimeZoneIfNeeded(&elements[index])
-            elements[index].metadata = metadata
+            if let metadata = metadata {
+                elements[index].metadata = metadata
+            }
             elements[index].cells = [cellDataModelId: newCell]
         }
         
