@@ -186,6 +186,621 @@ class TestFormulaTemplate_TableField: XCTestCase {
         XCTAssertEqual(rows.count, 2, "Guard must keep the original rows even when the formula fails")
     }
 
+    // MARK: - Table population from a formula (merge)
+
+    /// Builds a document with one destination table (cols col_a/col_b) carrying a document formula
+    /// on its `value`, seeded with `destRows`.
+    private func buildPopulatedTableDoc(expression: String, destRows: [ValueElement]) -> JoyDoc {
+        let columns = [colA, colB].map { id -> FieldTableColumn in
+            FieldTableColumn(dictionary: ["_id": id, "type": "text", "title": id, "width": 0, "identifier": "field_column_\(id)"])
+        }
+        var field = JoyDocField()
+        field.type = "table"
+        field.id = guardTableID
+        field.identifier = "field_\(guardTableID)"
+        field.title = "Dest Table"
+        field.file = guardFileID
+        field.tableColumns = columns
+        field.tableColumnOrder = [colA, colB]
+        field.rowOrder = destRows.compactMap { $0.id }
+        field.value = .valueElementArray(destRows)
+        field.formulas = [AppliedFormula(dictionary: ["_id": "applied_fTable", "formula": "fTable", "key": "value"])]
+
+        var document = JoyDoc()
+            .setDocument()
+            .setFile()
+            .setMobileView()
+            .setPageFieldInMobileView()
+            .setPageField()
+        document.fields.append(field)
+        document = document.setFieldPositionToPage(pageId: guardPageID, idAndTypes: [guardTableID: .table])
+        document.formulas = [Formula(dictionary: ["_id": "fTable", "type": "calc", "expression": expression])]
+        return document
+    }
+
+    /// A formula returning row objects populates an empty table.
+    func testFormulaPopulatesEmptyTable() throws {
+        let doc = buildPopulatedTableDoc(expression: "[{col_a: \"X1\", col_b: \"Y1\"}, {col_a: \"X2\", col_b: \"Y2\"}]", destRows: [])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.first?.cells?[colA]?.text, "X1")
+        XCTAssertEqual(rows.first?.cells?[colB]?.text, "Y1")
+        XCTAssertEqual(rows.last?.cells?[colA]?.text, "X2")
+        XCTAssertEqual(rows.last?.cells?[colB]?.text, "Y2")
+    }
+
+    /// A same-key row keeps its id and unmapped cells; only mapped cells update.
+    func testFormulaMergeRetainsUnmappedCellsAndReusesRowId() throws {
+        let seeded = ValueElement(dictionary: ["_id": "keep1", "cells": [colA: "old", colB: "manual"]])
+        let doc = buildPopulatedTableDoc(expression: "[{_key: \"keep1\", col_a: \"new\"}]", destRows: [seeded])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.id, "keep1", "Existing row id must be reused, not regenerated")
+        XCTAssertEqual(rows.first?.cells?[colA]?.text, "new", "Mapped cell updates")
+        XCTAssertEqual(rows.first?.cells?[colB]?.text, "manual", "Unmapped cell is retained")
+    }
+
+    /// A gone key is removed, a new key is added, and order follows the formula output.
+    func testFormulaAddsRemovesAndOrdersRows() throws {
+        let seeded = [
+            ValueElement(dictionary: ["_id": "a", "cells": [colA: "A"]]),
+            ValueElement(dictionary: ["_id": "b", "cells": [colA: "B"]])
+        ]
+        // Keep b (updated), drop a, append a new keyless row.
+        let doc = buildPopulatedTableDoc(expression: "[{_key: \"b\", col_a: \"B2\"}, {col_a: \"C\"}]", destRows: seeded)
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.first?.id, "b", "Retained row keeps its id and leads, per output order")
+        XCTAssertEqual(rows.first?.cells?[colA]?.text, "B2")
+        XCTAssertNil(rows.first(where: { $0.id == "a" }), "Row with a gone key must be removed")
+        XCTAssertEqual(rows.last?.cells?[colA]?.text, "C", "New row appended in output order")
+        XCTAssertNotEqual(rows.last?.id, "b", "New row must not collide with the reused id")
+    }
+
+    /// A successful empty-array result clears a formula-managed table (e.g. AES page 3 with ≤3 deficiencies).
+    func testEmptyFormulaResultClearsTable() throws {
+        let seeded = [
+            ValueElement(dictionary: ["_id": "r1", "cells": [colA: "a"]]),
+            ValueElement(dictionary: ["_id": "r2", "cells": [colA: "b"]])
+        ]
+        let doc = buildPopulatedTableDoc(expression: "[]", destRows: seeded)
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        // A cleared table stores an empty array (represented as `.array([])`, so `.valueElements` is nil);
+        // either way it must hold zero rows, not the two it started with.
+        let rowCount = editor.field(fieldID: guardTableID)?.value?.valueElements?.count ?? 0
+        XCTAssertEqual(rowCount, 0, "A successful empty result clears the formula-managed table")
+    }
+
+    // MARK: - Live update when the source rows change
+
+    private let srcTableID = "src_table_001"
+    private let srcCollectionID = "src_collection_001"
+    private let dstTableID = "dst_table_001"
+    private let srcName = "name"
+    private let srcQty = "qty"
+
+    /// A source table feeding a destination table whose formula maps the source's rows.
+    private func buildSourceAndMappedTableDoc() -> JoyDoc {
+        func columns() -> [FieldTableColumn] {
+            [
+                FieldTableColumn(dictionary: ["_id": srcName, "type": "text", "title": srcName, "width": 0, "identifier": "col_\(srcName)"]),
+                FieldTableColumn(dictionary: ["_id": srcQty, "type": "number", "title": srcQty, "width": 0, "identifier": "col_\(srcQty)"])
+            ]
+        }
+        let srcRows = [
+            ValueElement(dictionary: ["_id": "r1", "cells": [srcName: "A", srcQty: 1]]),
+            ValueElement(dictionary: ["_id": "r2", "cells": [srcName: "B", srcQty: 2]])
+        ]
+
+        var source = JoyDocField()
+        source.type = "table"
+        source.id = srcTableID
+        source.identifier = "field_\(srcTableID)"
+        source.title = "Source Table"
+        source.file = guardFileID
+        source.tableColumns = columns()
+        source.tableColumnOrder = [srcName, srcQty]
+        source.rowOrder = ["r1", "r2"]
+        source.value = .valueElementArray(srcRows)
+
+        var dest = JoyDocField()
+        dest.type = "table"
+        dest.id = dstTableID
+        dest.identifier = "field_\(dstTableID)"
+        dest.title = "Destination Table"
+        dest.file = guardFileID
+        dest.tableColumns = columns()
+        dest.tableColumnOrder = [srcName, srcQty]
+        dest.rowOrder = []
+        dest.value = .valueElementArray([])
+        dest.formulas = [AppliedFormula(dictionary: ["_id": "af_map", "formula": "fMap", "key": "value"])]
+
+        var document = JoyDoc()
+            .setDocument()
+            .setFile()
+            .setMobileView()
+            .setPageFieldInMobileView()
+            .setPageField()
+        document.fields.append(source)
+        document.fields.append(dest)
+        document = document.setFieldPositionToPage(pageId: guardPageID, idAndTypes: [srcTableID: .table, dstTableID: .table])
+        document.formulas = [Formula(dictionary: ["_id": "fMap", "type": "calc", "expression": "map(\(srcTableID), (r) -> {name: r.name, qty: r.qty})"])]
+        return document
+    }
+
+    private func srcFieldIdentifier() -> FieldIdentifier {
+        FieldIdentifier(fieldID: srcTableID, pageID: guardPageID, fileID: guardFileID)
+    }
+
+    /// Editing a source row's cell re-runs the destination table's formula.
+    func testEditingSourceRowUpdatesMappedTable() throws {
+        let editor = DocumentEditor(document: buildSourceAndMappedTableDoc(), config: DocumentEditorConfig(validateSchema: false))
+
+        var dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.count, 2, "Table should populate from the source on load")
+        XCTAssertEqual(dst.first?.cells?[srcName]?.text, "A")
+
+        let srcRows = editor.field(fieldID: srcTableID)?.value?.valueElements ?? []
+        editor.bulkEdit(changes: ["r1": [srcName: .string("A-edited")]], selectedRows: ["r1"], fieldIdentifier: srcFieldIdentifier(), fieldData: srcRows)
+
+        dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.count, 2, "Still two rows after editing a cell")
+        XCTAssertEqual(dst.first?.cells?[srcName]?.text, "A-edited", "Editing a source cell must flow into the mapped table")
+    }
+
+    /// An empty source row (no cells filled yet) still maps to a row in the destination table,
+    /// rather than being dropped until its cells are filled.
+    func testEmptySourceRowStillMapsToTableRow() throws {
+        var document = buildSourceAndMappedTableDoc()
+        if let srcIndex = document.fields.firstIndex(where: { $0.id == srcTableID }) {
+            let rows = [
+                ValueElement(dictionary: ["_id": "r1", "cells": [srcName: "A", srcQty: 1]]),
+                ValueElement(dictionary: ["_id": "r2"]) // empty row: no cells
+            ]
+            document.fields[srcIndex].value = .valueElementArray(rows)
+            document.fields[srcIndex].rowOrder = ["r1", "r2"]
+        }
+
+        let editor = DocumentEditor(document: document, config: DocumentEditorConfig(validateSchema: false))
+
+        let dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.count, 2, "An empty source row must still produce a mapped table row")
+        XCTAssertEqual(dst.first?.cells?[srcName]?.text, "A")
+    }
+
+    /// Deleting a source row removes the matching row from the destination table.
+    func testDeletingSourceRowUpdatesMappedTable() throws {
+        let editor = DocumentEditor(document: buildSourceAndMappedTableDoc(), config: DocumentEditorConfig(validateSchema: false))
+
+        XCTAssertEqual(editor.field(fieldID: dstTableID)?.value?.valueElements?.count, 2)
+
+        _ = editor.deleteRows(rowIDs: ["r2"], fieldIdentifier: srcFieldIdentifier())
+
+        let dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.count, 1, "Deleting a source row must remove it from the mapped table")
+        XCTAssertEqual(dst.first?.cells?[srcName]?.text, "A")
+    }
+
+    /// Maps a collection (not a table) into the destination table. A collection source row with a
+    /// blank cell still maps to a row. Collection reads only emit keys for cells that exist, so this
+    /// exercises the missing-property-yields-null path that a table source (which pre-fills column
+    /// defaults) never reaches — this is the real on-device "empty row won't add" case.
+    private func buildCollectionDoc(rows: [ValueElement]) -> JoyDoc {
+        let rootColumns: [[String: Any]] = [
+            ["_id": srcName, "type": "text", "title": srcName],
+            ["_id": srcQty, "type": "number", "title": srcQty]
+        ]
+        let rootSchemaDict: [String: Any] = [
+            "title": "Root",
+            "root": true,
+            "children": [String](),
+            "tableColumns": rootColumns
+        ]
+
+        var source = JoyDocField()
+        source.type = "collection"
+        source.id = srcCollectionID
+        source.identifier = "field_\(srcCollectionID)"
+        source.title = "Source Collection"
+        source.file = guardFileID
+        source.dictionary["schema"] = ["srcRoot": rootSchemaDict]
+        source.value = .valueElementArray(rows)
+        source.rowOrder = rows.compactMap { $0.id }
+
+        var dest = JoyDocField()
+        dest.type = "table"
+        dest.id = dstTableID
+        dest.identifier = "field_\(dstTableID)"
+        dest.title = "Destination Table"
+        dest.file = guardFileID
+        dest.tableColumns = [
+            FieldTableColumn(dictionary: ["_id": srcName, "type": "text", "title": srcName, "width": 0, "identifier": "col_\(srcName)"]),
+            FieldTableColumn(dictionary: ["_id": srcQty, "type": "number", "title": srcQty, "width": 0, "identifier": "col_\(srcQty)"])
+        ]
+        dest.tableColumnOrder = [srcName, srcQty]
+        dest.rowOrder = []
+        dest.value = .valueElementArray([])
+        dest.formulas = [AppliedFormula(dictionary: ["_id": "af_map", "formula": "fMap", "key": "value"])]
+
+        var document = JoyDoc()
+            .setDocument()
+            .setFile()
+            .setMobileView()
+            .setPageFieldInMobileView()
+            .setPageField()
+        document.fields.append(source)
+        document.fields.append(dest)
+        document = document.setFieldPositionToPage(pageId: guardPageID, idAndTypes: [srcCollectionID: .collection, dstTableID: .table])
+        document.formulas = [Formula(dictionary: ["_id": "fMap", "type": "calc", "expression": "map(\(srcCollectionID), (r) -> {name: r.name, qty: r.qty})"])]
+        return document
+    }
+
+    func testEmptyCollectionSourceRowStillMapsToTableRow() throws {
+        let editor = DocumentEditor(document: buildCollectionSourceAndMappedTableDoc(), config: DocumentEditorConfig(validateSchema: false))
+
+        let dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.count, 2, "An empty collection source row must still produce a mapped table row")
+        XCTAssertEqual(dst.first?.cells?[srcName]?.text, "A")
+    }
+
+    /// The original two-row (one filled, one empty) collection source used by the empty-row test.
+    private func buildCollectionSourceAndMappedTableDoc() -> JoyDoc {
+        buildCollectionDoc(rows: [
+            ValueElement(dictionary: ["_id": "r1", "cells": [srcName: "A", srcQty: 1]]),
+            ValueElement(dictionary: ["_id": "r2"]) // empty row: no cells
+        ])
+    }
+
+    private func collFieldIdentifier() -> FieldIdentifier {
+        FieldIdentifier(fieldID: srcCollectionID, pageID: guardPageID, fileID: guardFileID)
+    }
+
+    // MARK: - Merge engine: row identity
+
+    /// An output row's explicit `_id` reuses the matching existing row (not just `_key`).
+    func testFormulaReusesRowIdByExplicitId() throws {
+        let seeded = ValueElement(dictionary: ["_id": "keep1", "cells": [colA: "old", colB: "manual"]])
+        let doc = buildPopulatedTableDoc(expression: "[{_id: \"keep1\", col_a: \"new\"}]", destRows: [seeded])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.id, "keep1", "An explicit _id must reuse the existing row")
+        XCTAssertEqual(rows.first?.cells?[colA]?.text, "new")
+        XCTAssertEqual(rows.first?.cells?[colB]?.text, "manual", "Unmapped cell is retained")
+    }
+
+    /// Output rows without `_id`/`_key` reuse the existing row at the same position, so ids stay stable.
+    func testFormulaReusesRowIdByPosition() throws {
+        let seeded = [
+            ValueElement(dictionary: ["_id": "a", "cells": [colA: "A"]]),
+            ValueElement(dictionary: ["_id": "b", "cells": [colA: "B"]])
+        ]
+        let doc = buildPopulatedTableDoc(expression: "[{col_a: \"A2\"}, {col_a: \"B2\"}]", destRows: seeded)
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.map { $0.id }, ["a", "b"], "Keyless output rows reuse existing row ids positionally")
+        XCTAssertEqual(rows.first?.cells?[colA]?.text, "A2")
+        XCTAssertEqual(rows.last?.cells?[colA]?.text, "B2")
+    }
+
+    /// Two output rows sharing a `_key` must not collapse into one or share an id.
+    func testFormulaDuplicateKeysProduceDistinctRows() throws {
+        let doc = buildPopulatedTableDoc(expression: "[{_key: \"dup\", col_a: \"1\"}, {_key: \"dup\", col_a: \"2\"}]", destRows: [])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 2, "A duplicate key must still produce two rows")
+        let ids = rows.compactMap { $0.id }
+        XCTAssertEqual(Set(ids).count, 2, "The two rows must have distinct ids")
+    }
+
+    // MARK: - Merge engine: columns & cell values
+
+    /// A mapped key that matches no column is dropped; known columns are still written.
+    func testFormulaDropsUnknownColumns() throws {
+        let doc = buildPopulatedTableDoc(expression: "[{col_a: \"X\", bogus: \"ignored\"}]", destRows: [])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.cells?[colA]?.text, "X", "Known column is written")
+        XCTAssertNil(rows.first?.cells?["bogus"], "Unknown column must be dropped")
+    }
+
+    /// A dropdown column stores the option id for the formula's display text, as a manual edit would.
+    func testFormulaMapsDropdownDisplayTextToOptionId() throws {
+        let doc = buildDropdownTableDoc(expression: "[{name: \"A\", status: \"Yes\"}]")
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.cells?[srcName]?.text, "A")
+        XCTAssertEqual(rows.first?.cells?["status"]?.text, "opt_yes", "Dropdown display text maps to its option id")
+    }
+
+    // MARK: - Merge engine: malformed results & ordering
+
+    /// A non-array (scalar) formula result is ignored; the existing rows are left intact.
+    func testScalarFormulaResultLeavesTableUnchanged() throws {
+        let seeded = [
+            ValueElement(dictionary: ["_id": "r1", "cells": [colA: "a"]]),
+            ValueElement(dictionary: ["_id": "r2", "cells": [colA: "b"]])
+        ]
+        let doc = buildPopulatedTableDoc(expression: "42", destRows: seeded)
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements, "A scalar result must not wipe the table")
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.map { $0.id }, ["r1", "r2"], "Rows must be untouched by a non-array result")
+    }
+
+    /// The stored `rowOrder` follows the formula's output order so reads render in that order.
+    func testFormulaOutputOrderDrivesRowOrder() throws {
+        let seeded = [
+            ValueElement(dictionary: ["_id": "a", "cells": [colA: "A"]]),
+            ValueElement(dictionary: ["_id": "b", "cells": [colA: "B"]])
+        ]
+        // Output order: existing b first, then a new keyless row.
+        let doc = buildPopulatedTableDoc(expression: "[{_key: \"b\", col_a: \"B2\"}, {col_a: \"C\"}]", destRows: seeded)
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let field = try XCTUnwrap(editor.field(fieldID: guardTableID))
+        let valueIDs = field.value?.valueElements?.compactMap { $0.id } ?? []
+        XCTAssertEqual(field.rowOrder, valueIDs, "rowOrder must match the stored rows' order")
+        XCTAssertEqual(field.rowOrder?.first, "b", "rowOrder must follow the formula output order")
+    }
+
+    // MARK: - Collection source: read coverage
+
+    /// A partially filled collection row (one cell blank) still maps; the blank cell is not carried over as a value.
+    func testPartiallyFilledCollectionRowMapsWithNulls() throws {
+        let doc = buildCollectionDoc(rows: [
+            ValueElement(dictionary: ["_id": "r1", "cells": [srcName: "A"]]), // qty blank
+            ValueElement(dictionary: ["_id": "r2", "cells": [srcName: "B", srcQty: 2]])
+        ])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.count, 2, "A partially filled source row must still map")
+        XCTAssertEqual(dst.first?.cells?[srcName]?.text, "A")
+        XCTAssertNil(dst.first?.cells?[srcQty]?.number, "A blank source cell must not surface as a number")
+        XCTAssertEqual(dst.last?.cells?[srcQty]?.number, 2)
+    }
+
+    /// Several root collection rows each map to their own table row, preserving values and order.
+    func testCollectionMultipleRootRowsEachMapToTableRow() throws {
+        let doc = buildCollectionDoc(rows: [
+            ValueElement(dictionary: ["_id": "r1", "cells": [srcName: "A", srcQty: 1]]),
+            ValueElement(dictionary: ["_id": "r2", "cells": [srcName: "B", srcQty: 2]]),
+            ValueElement(dictionary: ["_id": "r3", "cells": [srcName: "C", srcQty: 3]])
+        ])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.count, 3)
+        XCTAssertEqual(dst.map { $0.cells?[srcName]?.text }, ["A", "B", "C"])
+    }
+
+    /// A nested collection (systems → assets) flattens one table row per leaf via flatMap/map.
+    func testNestedCollectionFlattensIntoTable() throws {
+        let editor = DocumentEditor(document: buildNestedCollectionDoc(), config: DocumentEditorConfig(validateSchema: false))
+
+        let dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.count, 3, "Two systems with 2 + 1 assets flatten to three rows")
+        XCTAssertEqual(dst.map { $0.cells?[assetNameCol]?.text }, ["Pump", "Valve", "Gauge"])
+        XCTAssertEqual(dst.map { $0.cells?[riserCol]?.text }, ["R1", "R1", "R2"], "Each leaf carries its parent system's value")
+    }
+
+    // MARK: - Live update: table source operations
+
+    /// Adding a source table row flows into the mapped destination table.
+    func testAddingSourceRowUpdatesMappedTable() throws {
+        let editor = DocumentEditor(document: buildSourceAndMappedTableDoc(), config: DocumentEditorConfig(validateSchema: false))
+        XCTAssertEqual(editor.field(fieldID: dstTableID)?.value?.valueElements?.count, 2)
+
+        _ = editor.insertBelow(selectedRowID: "r2", cellValues: [srcName: .string("C"), srcQty: .int(3)], fieldIdentifier: srcFieldIdentifier())
+
+        let dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.count, 3, "Adding a source row must add a mapped row")
+        XCTAssertEqual(dst.last?.cells?[srcName]?.text, "C")
+    }
+
+    /// Moving a source table row reorders the mapped destination table.
+    func testMovingSourceRowReordersMappedTable() throws {
+        let editor = DocumentEditor(document: buildSourceAndMappedTableDoc(), config: DocumentEditorConfig(validateSchema: false))
+        XCTAssertEqual(editor.field(fieldID: dstTableID)?.value?.valueElements?.map { $0.cells?[srcName]?.text }, ["A", "B"])
+
+        _ = editor.moveRowUp(rowID: "r2", fieldIdentifier: srcFieldIdentifier())
+
+        let dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.map { $0.cells?[srcName]?.text }, ["B", "A"], "Reordering the source must reorder the mapped table")
+    }
+
+    // MARK: - Live update: collection source operations
+
+    private func filledCollectionDoc() -> JoyDoc {
+        buildCollectionDoc(rows: [
+            ValueElement(dictionary: ["_id": "r1", "cells": [srcName: "A", srcQty: 1]]),
+            ValueElement(dictionary: ["_id": "r2", "cells": [srcName: "B", srcQty: 2]])
+        ])
+    }
+
+    /// Editing a collection source cell re-runs the destination table's formula.
+    func testEditingCollectionSourceRowUpdatesMappedTable() throws {
+        let editor = DocumentEditor(document: filledCollectionDoc(), config: DocumentEditorConfig(validateSchema: false))
+        XCTAssertEqual(editor.field(fieldID: dstTableID)?.value?.valueElements?.first?.cells?[srcName]?.text, "A")
+
+        let srcRows = editor.field(fieldID: srcCollectionID)?.value?.valueElements ?? []
+        _ = editor.bulkEdit(changes: ["r1": [srcName: .string("A-edited")]], selectedRows: ["r1"], fieldIdentifier: collFieldIdentifier(), fieldData: srcRows)
+
+        let dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.count, 2)
+        XCTAssertEqual(dst.first?.cells?[srcName]?.text, "A-edited", "Editing a collection cell must flow into the mapped table")
+    }
+
+    /// Deleting a collection source row removes the matching mapped row.
+    func testDeletingCollectionSourceRowUpdatesMappedTable() throws {
+        let editor = DocumentEditor(document: filledCollectionDoc(), config: DocumentEditorConfig(validateSchema: false))
+        XCTAssertEqual(editor.field(fieldID: dstTableID)?.value?.valueElements?.count, 2)
+
+        _ = editor.deleteRows(rowIDs: ["r2"], fieldIdentifier: collFieldIdentifier())
+
+        let dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.count, 1, "Deleting a collection row must remove it from the mapped table")
+        XCTAssertEqual(dst.first?.cells?[srcName]?.text, "A")
+    }
+
+    /// Adding a collection source row flows into the mapped destination table.
+    func testAddingCollectionSourceRowUpdatesMappedTable() throws {
+        let editor = DocumentEditor(document: filledCollectionDoc(), config: DocumentEditorConfig(validateSchema: false))
+        XCTAssertEqual(editor.field(fieldID: dstTableID)?.value?.valueElements?.count, 2)
+
+        _ = editor.insertBelow(selectedRowID: "r2", cellValues: [srcName: .string("C"), srcQty: .int(3)], fieldIdentifier: collFieldIdentifier())
+
+        let dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.count, 3, "Adding a collection row must add a mapped row")
+        XCTAssertEqual(dst.last?.cells?[srcName]?.text, "C")
+    }
+
+    // MARK: - Guard: collection destinations stay read-only
+
+    /// A document formula targeting a collection field's value is ignored; the collection is not written.
+    func testFormulaDoesNotWriteIntoCollectionField() throws {
+        let rootColumns: [[String: Any]] = [
+            ["_id": srcName, "type": "text", "title": srcName]
+        ]
+        let rootSchemaDict: [String: Any] = ["title": "Root", "root": true, "children": [String](), "tableColumns": rootColumns]
+
+        var field = JoyDocField()
+        field.type = "collection"
+        field.id = srcCollectionID
+        field.identifier = "field_\(srcCollectionID)"
+        field.title = "Guarded Collection"
+        field.file = guardFileID
+        field.dictionary["schema"] = ["srcRoot": rootSchemaDict]
+        field.value = .valueElementArray([ValueElement(dictionary: ["_id": "r1", "cells": [srcName: "A"]])])
+        field.formulas = [AppliedFormula(dictionary: ["_id": "af_c", "formula": "fColl", "key": "value"])]
+
+        var document = JoyDoc()
+            .setDocument()
+            .setFile()
+            .setMobileView()
+            .setPageFieldInMobileView()
+            .setPageField()
+        document.fields.append(field)
+        document = document.setFieldPositionToPage(pageId: guardPageID, idAndTypes: [srcCollectionID: .collection])
+        document.formulas = [Formula(dictionary: ["_id": "fColl", "type": "calc", "expression": "[{name: \"X\"}, {name: \"Y\"}]"])]
+
+        let editor = DocumentEditor(document: document, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: srcCollectionID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 1, "A formula must not write into a collection field")
+        XCTAssertEqual(rows.first?.id, "r1", "The collection's original row must be untouched")
+        XCTAssertEqual(rows.first?.cells?[srcName]?.text, "A")
+    }
+
+    // MARK: - Builders for the new cases
+
+    /// Destination table with a text column `name` and a dropdown column `status` (Yes/No), driven by `expression`.
+    private func buildDropdownTableDoc(expression: String) -> JoyDoc {
+        let nameCol = FieldTableColumn(dictionary: ["_id": srcName, "type": "text", "title": srcName, "width": 0, "identifier": "col_\(srcName)"])
+        let statusCol = FieldTableColumn(dictionary: ["_id": "status", "type": "dropdown", "title": "status", "width": 0, "identifier": "col_status",
+                                                      "options": [["_id": "opt_yes", "value": "Yes"], ["_id": "opt_no", "value": "No"]]])
+        var field = JoyDocField()
+        field.type = "table"
+        field.id = guardTableID
+        field.identifier = "field_\(guardTableID)"
+        field.title = "Dropdown Table"
+        field.file = guardFileID
+        field.tableColumns = [nameCol, statusCol]
+        field.tableColumnOrder = [srcName, "status"]
+        field.rowOrder = []
+        field.value = .valueElementArray([])
+        field.formulas = [AppliedFormula(dictionary: ["_id": "applied_fTable", "formula": "fTable", "key": "value"])]
+
+        var document = JoyDoc()
+            .setDocument()
+            .setFile()
+            .setMobileView()
+            .setPageFieldInMobileView()
+            .setPageField()
+        document.fields.append(field)
+        document = document.setFieldPositionToPage(pageId: guardPageID, idAndTypes: [guardTableID: .table])
+        document.formulas = [Formula(dictionary: ["_id": "fTable", "type": "calc", "expression": expression])]
+        return document
+    }
+
+    private let nestedCollectionID = "nested_collection_001"
+    private let assetsSchemaKey = "assets"
+    private let riserCol = "riser"
+    private let assetNameCol = "assetName"
+
+    /// A two-level collection (systems → assets) whose destination table flattens every asset,
+    /// carrying its parent system's `riser`, via `flatMap(systems, (s) -> map(s.children.assets, ...))`.
+    private func buildNestedCollectionDoc() -> JoyDoc {
+        let rootSchema: [String: Any] = ["title": "Systems", "root": true, "children": [assetsSchemaKey],
+                                         "tableColumns": [["_id": riserCol, "type": "text", "title": riserCol]]]
+        let assetSchema: [String: Any] = ["title": "Assets", "root": false, "children": [String](),
+                                          "tableColumns": [["_id": assetNameCol, "type": "text", "title": assetNameCol]]]
+
+        var source = JoyDocField()
+        source.type = "collection"
+        source.id = nestedCollectionID
+        source.identifier = "field_\(nestedCollectionID)"
+        source.title = "Systems"
+        source.file = guardFileID
+        source.dictionary["schema"] = ["sysRoot": rootSchema, assetsSchemaKey: assetSchema]
+        source.value = .valueElementArray([
+            ValueElement(dictionary: ["_id": "s1", "cells": [riserCol: "R1"],
+                                      "children": [assetsSchemaKey: ["value": [
+                                        ["_id": "a1", "cells": [assetNameCol: "Pump"]],
+                                        ["_id": "a2", "cells": [assetNameCol: "Valve"]]
+                                      ]]]]),
+            ValueElement(dictionary: ["_id": "s2", "cells": [riserCol: "R2"],
+                                      "children": [assetsSchemaKey: ["value": [
+                                        ["_id": "a3", "cells": [assetNameCol: "Gauge"]]
+                                      ]]]])
+        ])
+
+        var dest = JoyDocField()
+        dest.type = "table"
+        dest.id = dstTableID
+        dest.identifier = "field_\(dstTableID)"
+        dest.title = "Flattened Assets"
+        dest.file = guardFileID
+        dest.tableColumns = [
+            FieldTableColumn(dictionary: ["_id": assetNameCol, "type": "text", "title": assetNameCol, "width": 0, "identifier": "col_\(assetNameCol)"]),
+            FieldTableColumn(dictionary: ["_id": riserCol, "type": "text", "title": riserCol, "width": 0, "identifier": "col_\(riserCol)"])
+        ]
+        dest.tableColumnOrder = [assetNameCol, riserCol]
+        dest.rowOrder = []
+        dest.value = .valueElementArray([])
+        dest.formulas = [AppliedFormula(dictionary: ["_id": "af_map", "formula": "fMap", "key": "value"])]
+
+        var document = JoyDoc()
+            .setDocument()
+            .setFile()
+            .setMobileView()
+            .setPageFieldInMobileView()
+            .setPageField()
+        document.fields.append(source)
+        document.fields.append(dest)
+        document = document.setFieldPositionToPage(pageId: guardPageID, idAndTypes: [nestedCollectionID: .collection, dstTableID: .table])
+        let expression = "flatMap(\(nestedCollectionID), (s) -> map(s.children.\(assetsSchemaKey), (a) -> {\(assetNameCol): a.\(assetNameCol), \(riserCol): s.\(riserCol)}))"
+        document.formulas = [Formula(dictionary: ["_id": "fMap", "type": "calc", "expression": expression])]
+        return document
+    }
+
 }
 
 func sampleJSONDocument(fileName: String = "Joydocjson") -> JoyDoc {
