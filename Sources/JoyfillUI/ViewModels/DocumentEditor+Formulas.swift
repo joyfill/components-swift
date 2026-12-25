@@ -65,6 +65,10 @@ extension DocumentEditor: JoyDocProvider {
             if let v = chartData.yMin   { field.yMin   = v }
             if let v = chartData.yMax   { field.yMax   = v }
         }
+        // Sync rowOrder from the result so the table renders in the formula's output order.
+        if value != nil, field.fieldType == .table {
+            field.rowOrder = field.value?.valueElements?.compactMap { $0.id } ?? field.rowOrder
+        }
         fieldMap[fieldID] = field
         // A whole-value replacement invalidates every row's result.
         if value != nil, field.fieldType == .table || field.fieldType == .collection {
@@ -72,7 +76,11 @@ extension DocumentEditor: JoyDocProvider {
         }
         refreshField(fieldId: fieldID)
         refreshDependent(for: fieldID)
-        
+        // refreshField rebuilds the model but not the live view model, so push the new rows to the grid.
+        if value != nil, field.fieldType == .table || field.fieldType == .collection {
+            delegateMap[fieldID]?.value?.reloadFromModel()
+        }
+
         if shouldCallOnChange {
             handleFieldsOnChange(fieldIdentifier: getFieldIdentifier(for: fieldID), currentField: field)
         }

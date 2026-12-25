@@ -94,6 +94,17 @@ class TableViewModel: ObservableObject, TableDataViewModelProtocol {
         return Array(tableDataModel.filteredcellModels.prefix(3))
     }
     
+    /// Rebuilds the grid from the editor's current field value after a document formula replaces the
+    /// whole table value (e.g. rows mapped from a collection) — the per-cell edit path never touches it.
+    func reloadFromModel() {
+        guard let field = tableDataModel.documentEditor?.field(fieldID: tableDataModel.fieldIdentifier.fieldID) else { return }
+        tableDataModel.rowOrder = field.rowOrder ?? []
+        tableDataModel.valueToValueElements = field.valueToValueElements
+        setupCellModels()
+        tableDataModel.filterRowsIfNeeded()
+        uuid = UUID()
+    }
+
     func setupCellModels() {
         var cellModels = [RowDataModel]()
         let rowDataMap = setupRows()

@@ -1366,6 +1366,7 @@ extension DocumentEditor {
                                 change: ["rows": rows],
                                 createdOn: Date().timeIntervalSince1970)
             events?.onChange(changes: [change], document: document)
+            refreshFormulaDependents(for: event.fieldIdentifier.fieldID)
             return
         }
 
@@ -1388,6 +1389,7 @@ extension DocumentEditor {
         }
 
         events?.onChange(changes: changes, document: document)
+        refreshFormulaDependents(for: event.fieldIdentifier.fieldID)
     }
     
     private func addNestedRowOnChange(event: FieldChangeData, targetRowIndexes: [TargetRowModel], valueElements: [ValueElement], parentPath: String, schemaKey: String, target: String = "field.value.rowCreate") {
@@ -1415,6 +1417,7 @@ extension DocumentEditor {
                                 change: ["rows": rows, "parentPath": parentPath, "schemaId": schemaKey],
                                 createdOn: Date().timeIntervalSince1970)
             events?.onChange(changes: [change], document: document)
+            refreshFormulaDependents(for: event.fieldIdentifier.fieldID)
             return
         }
 
@@ -1442,6 +1445,7 @@ extension DocumentEditor {
         }
 
         events?.onChange(changes: changes, document: document)
+        refreshFormulaDependents(for: event.fieldIdentifier.fieldID)
     }
 
     private func onChangeForDelete(fieldIdentifier: FieldIdentifier, rowIDs: [String], rowsByID: [String: [String: Any]]) {
@@ -1471,6 +1475,7 @@ extension DocumentEditor {
             changes.append(change)
         }
         events?.onChange(changes: changes, document: document)
+        refreshFormulaDependents(for: fieldIdentifier.fieldID)
 //        refreshField(fieldId: fieldIdentifier.fieldID, fieldIdentifier: fieldIdentifier)
     }
     
@@ -1502,6 +1507,7 @@ extension DocumentEditor {
             changes.append(change)
         }
         events?.onChange(changes: changes, document: document)
+        refreshFormulaDependents(for: fieldIdentifier.fieldID)
     }
 
     private func moveRowOnChange(event: FieldChangeData, targetRowIndexes: [TargetRowModel]) {
@@ -1528,6 +1534,7 @@ extension DocumentEditor {
             changes.append(change)
         }
         events?.onChange(changes: changes, document: document)
+        refreshFormulaDependents(for: event.fieldIdentifier.fieldID)
     }
     
     private func sendRowUpdateEvent(
@@ -1555,6 +1562,7 @@ extension DocumentEditor {
             )
         }
         events?.onChange(changes: changes, document: document)
+        refreshFormulaDependents(for: fieldIdentifier.fieldID)
     }
     
     /// Returns `nil` for non-`rowUpdate`/`rowDelete` input; passes a single change through unchanged; consolidates 2+ into one v2 `bulkRowUpdate`/`bulkRowDelete` event.
@@ -1646,6 +1654,7 @@ extension DocumentEditor {
             changes.append(change)
         }
         events?.onChange(changes: changes, document: document)
+        refreshFormulaDependents(for: event.fieldIdentifier.fieldID)
     }
     
     private func handleRowCellOnChange(event: FieldChangeData, rows: [[String: Any]], parentPath: String, schemaId: String) {
@@ -1677,6 +1686,7 @@ extension DocumentEditor {
             )
         }
         events?.onChange(changes: changes, document: document)
+        refreshFormulaDependents(for: event.fieldIdentifier.fieldID)
     }
 
     func handleFieldsOnChange(fieldIdentifier: FieldIdentifier, currentField: JoyDocField) {
