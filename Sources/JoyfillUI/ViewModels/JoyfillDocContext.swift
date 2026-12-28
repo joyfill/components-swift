@@ -1629,7 +1629,7 @@ class JoyfillDocContext: EvaluationContext {
                     // Get field to determine appropriate default value
                     if let field = docProvider?.field(fieldID: fieldId) {
                         let defaultValue = getDefaultFormulaValue(for: field.fieldType)
-                        updateFieldWithFormulaResult(identifier: fieldId, value: defaultValue, key: formulaInfo.key)
+                        updateFieldWithFormulaResult(identifier: fieldId, value: defaultValue, key: formulaInfo.key, isDefaultFallback: true)
                         // Clear the cached value
                         formulaCache[fieldId] = defaultValue
                         updatedCount += 1
@@ -1705,7 +1705,7 @@ class JoyfillDocContext: EvaluationContext {
                     // Get field to determine appropriate default value
                     if let field = docProvider?.field(fieldID: fieldId) {
                         let defaultValue = getDefaultFormulaValue(for: field.fieldType)
-                        updateFieldWithFormulaResult(identifier: fieldId, value: defaultValue, key: formulaInfo.key)
+                        updateFieldWithFormulaResult(identifier: fieldId, value: defaultValue, key: formulaInfo.key, isDefaultFallback: true)
                         // Clear the cached value
                         formulaCache[fieldId] = defaultValue
                         updatedCount += 1
@@ -2027,7 +2027,7 @@ class JoyfillDocContext: EvaluationContext {
         func rowKey(from value: FormulaValue?) -> String? {
             switch value {
             case .string(let text): return text
-            case .number(let number): return number.truncatingRemainder(dividingBy: 1) == 0 ? String(Int64(number)) : String(number)
+            case .number(let number): return number.truncatingRemainder(dividingBy: 1) == 0 ? (Int64(exactly: number).map(String.init) ?? String(number)) : String(number)
             default: return nil
             }
         }

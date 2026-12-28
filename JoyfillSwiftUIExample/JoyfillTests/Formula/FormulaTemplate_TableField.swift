@@ -186,6 +186,17 @@ class TestFormulaTemplate_TableField: XCTestCase {
         XCTAssertEqual(rows.count, 2, "Guard must keep the original rows even when the formula fails")
     }
 
+    /// A formula that fails to PARSE (not just evaluate) must also leave the table's rows untouched.
+    func testUnparseableFormulaDoesNotEmptyTable() throws {
+        let document = buildGuardDocument(expression: "map(systems, (s) ->")
+        let editor = DocumentEditor(document: document, config: DocumentEditorConfig(validateSchema: false))
+
+        let value = editor.field(fieldID: guardTableID)?.value
+        let rows = try XCTUnwrap(value?.valueElements, "Table value must stay a row array")
+        XCTAssertEqual(rows.count, 2, "A parse failure must not empty a formula-managed table")
+        XCTAssertEqual(rows.compactMap { $0.id }, ["row1", "row2"], "Row ids and order must be unchanged")
+    }
+
     // MARK: - Table population from a formula (merge)
 
     /// Builds a document with one destination table (cols col_a/col_b) carrying a document formula
@@ -502,6 +513,18 @@ class TestFormulaTemplate_TableField: XCTestCase {
         XCTAssertEqual(rows.count, 2, "A duplicate key must still produce two rows")
         let ids = rows.compactMap { $0.id }
         XCTAssertEqual(Set(ids).count, 2, "The two rows must have distinct ids")
+    }
+
+    /// A numeric row key too large for Int64 must degrade to a string key, not trap.
+    func testOutOfRangeNumericRowKeyDoesNotCrash() throws {
+        // 9999999999 * 9999999999 ≈ 1e20, a whole number beyond Int64.max.
+        let doc = buildPopulatedTableDoc(expression: "[{_key: 9999999999 * 9999999999, col_a: \"X\"}]", destRows: [])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 1, "The row must still be produced from an out-of-range numeric key")
+        XCTAssertFalse((rows.first?.id ?? "").isEmpty, "The row must receive a non-empty id")
+        XCTAssertEqual(rows.first?.cells?[colA]?.text, "X")
     }
 
     // MARK: - Merge engine: columns & cell values
