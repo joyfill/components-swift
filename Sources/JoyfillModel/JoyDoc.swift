@@ -588,6 +588,12 @@ public struct JoyDocField: Equatable {
         set { dictionary["maxRows"] = newValue }
     }
     
+    /// Max decimal places for a number field; `0` forces integers, absent means no limit (current behavior).
+    public var decimalPlaces: Int? {
+        get { dictionary["decimalPlaces"] as? Int }
+        set { dictionary["decimalPlaces"] = newValue }
+    }
+
     /// The columns of the field in a table.
     public var tableColumns: [FieldTableColumn]? {
         get { (dictionary["tableColumns"] as? [[String: Any]])?.compactMap(FieldTableColumn.init) ?? [] }
@@ -1141,6 +1147,12 @@ public struct FieldTableColumn {
     public var number: Double {
         get { asDouble(dictionary["number"]) ?? 0 }
         set { dictionary["number"] = newValue }
+    }
+
+    /// Max decimal places for a number column; `0` forces integers, absent means no limit (current behavior).
+    public var decimalPlaces: Int? {
+        get { dictionary["decimalPlaces"] as? Int }
+        set { dictionary["decimalPlaces"] = newValue }
     }
 
     /// The width of the column.

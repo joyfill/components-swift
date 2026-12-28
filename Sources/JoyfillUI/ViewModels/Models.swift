@@ -619,6 +619,7 @@ struct TableDataModel {
                 type: fieldTableColumn.type,
                 title: fieldTableColumn.title,
                 number: fieldTableColumn.number,
+                decimalPlaces: fieldTableColumn.decimalPlaces,
                 date: fieldTableColumn.date,
                 format: fieldTableColumn.getFormat(from: fieldPositionTableColumns),
                 multiSelectValues: fieldTableColumn.multiSelectValues,
@@ -665,6 +666,7 @@ struct TableDataModel {
                                                 type: columnData.type,
                                                 title: columnData.title,
                                                 number: columnData.number,
+                                                decimalPlaces: columnData.decimalPlaces,
                                                 selectedOptionText: selectedOptionText,
                                                 date: columnData.date,
                                                 format: DateFormatType(rawValue: columnData.format ?? ""),
@@ -706,6 +708,7 @@ struct TableDataModel {
                                                 type: columnData.type,
                                                 title: columnData.title,
                                                 number: columnData.number,
+                                                decimalPlaces: columnData.decimalPlaces,
                                                 selectedOptionText: selectedOptionText,
                                                 date: columnData.date,
                                                 format: columnData.getFormat(from: fieldPositionTableColumns),
@@ -987,6 +990,7 @@ struct TableDataModel {
             type: column.type,
             title: column.title,
             number: column.number,
+            decimalPlaces: column.decimalPlaces,
             date: column.date,
             format: DateFormatType(rawValue: column.format ?? ""),
             multiSelectValues: column.multiSelectValues,
@@ -1045,6 +1049,7 @@ struct TableDataModel {
                                  type: column.type,
                                  title: column.title,
                                  number: column.number,
+                                 decimalPlaces: column.decimalPlaces,
                                  selectedOptionText: optionsLocal.filter { $0.id == column.defaultDropdownSelectedId }.first?.value ?? "",
                                  date: column.date,
                                  format: column.getFormat(from: fieldPositionTableColumns),
@@ -1270,6 +1275,7 @@ struct CellDataModel: Hashable, Equatable {
     let type: ColumnTypes?
     var title: String
     var number: Double?
+    var decimalPlaces: Int?
     var selectedOptionText: String?
     var date: Double?
     var format: DateFormatType?
@@ -1404,6 +1410,7 @@ struct MultiSelectionDataModel {
 struct NumberDataModel {
     var fieldIdentifier: FieldIdentifier
     var number: Double?
+    var decimalPlaces: Int?
     var mode: Mode
     var fieldHeaderModel: FieldHeaderModel?
 }

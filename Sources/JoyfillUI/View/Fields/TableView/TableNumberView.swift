@@ -36,10 +36,10 @@ struct TableNumberView: View {
                     .lineLimit(1)
             }
         } else {
-            TextField("", text: $number)
+            TextField("", text: numberBinding)
                 .accessibilityIdentifier("TabelNumberFieldIdentifier")
                 .padding(.leading, 8)
-                .keyboardType(.decimalPad)
+                .keyboardType(cellModel.data.decimalPlaces == 0 ? .numberPad : .decimalPad)
                 .font(.system(size: 15))
                 .onChange(of: number) { _ in
                     updateFieldValue()
@@ -60,9 +60,30 @@ struct TableNumberView: View {
         }
     }
     
+    /// Binding that enforces the column's decimal-places limit at entry when one is set.
+    private var numberBinding: Binding<String> {
+        Binding<String>(
+            get: { number },
+            set: { newValue in
+                let accepted: String
+                if let places = cellModel.data.decimalPlaces {
+                    accepted = Utility.enforceDecimalPlaces(newValue, decimalPlaces: places)
+                } else {
+                    accepted = newValue
+                }
+                if number != accepted { number = accepted }
+            }
+        )
+    }
+
     func updateFieldValue() {
         var cellModelData = cellModel.data
-        if !number.isEmpty, let doubleValue = Double(number) {
+        if number.isEmpty {
+            cellModelData.number = nil
+        } else if let places = cellModel.data.decimalPlaces {
+            // Parse + round to the limit; a whole result encodes as an integer, so `0` places yields integer JSON.
+            cellModelData.number = Utility.parseNumber(number, decimalPlaces: places)
+        } else if let doubleValue = Double(number) {
             cellModelData.number = doubleValue
         } else {
             cellModelData.number = nil

@@ -1964,6 +1964,12 @@ class JoyfillDocContext: EvaluationContext {
             return
         }
         
+        // Round a formula result to the field's decimal-places limit, matching typed entry.
+        var value = value
+        if field.fieldType == .number, let places = field.decimalPlaces, case .number(let resultNumber) = value {
+            value = .number(Utility.roundToDecimalPlaces(resultNumber, places))
+        }
+
         // Convert FormulaValue to ValueUnion with field type context
         let valueUnion = convertFormulaValueToValueUnion(value, fieldType: field.fieldType)
         Log("🔧 Converted to ValueUnion: \(valueUnion)", type: .debug)

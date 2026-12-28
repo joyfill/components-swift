@@ -36,9 +36,16 @@ struct NumberView: View {
         let textBinding = Binding<String>(
             get: { displayText },
             set: { newValue in
+                // Filter against the decimal-places limit when set; otherwise pass through unchanged.
+                let accepted: String
+                if let places = numberDataModel.decimalPlaces {
+                    accepted = Utility.enforceDecimalPlaces(newValue, decimalPlaces: places)
+                } else {
+                    accepted = newValue
+                }
                 // Only update if really changing to avoid triggering unnecessary redraws
-                if displayText != newValue {
-                    displayText = newValue
+                if displayText != accepted {
+                    displayText = accepted
                 }
             }
         )
@@ -52,7 +59,7 @@ struct NumberView: View {
                 .accessibilityIdentifier("Number")
                 .disabled(numberDataModel.mode == .readonly)
                 .padding(.horizontal, 10)
-                .keyboardType(.decimalPad)
+                .keyboardType(numberDataModel.decimalPlaces == 0 ? .numberPad : .decimalPad)
                 .frame(minHeight: 40)
                 .cornerRadius(10)
                 .fieldBorder(isFocused: navigationFocusFieldId == numberDataModel.fieldIdentifier.fieldID)
@@ -97,7 +104,16 @@ struct NumberView: View {
 
     private func updateFieldValue() {
         let newValue: ValueUnion
-        if !displayText.isEmpty, let doubleValue = Double(displayText) {
+        if displayText.isEmpty {
+            newValue = ValueUnion.null
+        } else if let places = numberDataModel.decimalPlaces {
+            // Parse + round to the limit; a whole result encodes as an integer, so `0` places yields integer JSON.
+            if let parsed = Utility.parseNumber(displayText, decimalPlaces: places) {
+                newValue = ValueUnion.double(parsed)
+            } else {
+                newValue = ValueUnion.null
+            }
+        } else if let doubleValue = Double(displayText) {
             newValue = ValueUnion.double(doubleValue)
         } else {
             newValue = ValueUnion.null
