@@ -256,6 +256,7 @@
 		DEC0F11000000000000000F2 /* DocumentEditorConfigTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC0F11000000000000000F1 /* DocumentEditorConfigTests.swift */; };
 		DEC0F22000000000000000F3 /* DocumentEditorFieldLookupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC0F22000000000000000F2 /* DocumentEditorFieldLookupTests.swift */; };
 		DEC0F40000000000000040F0 /* RequiredLogicTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC0F40000000000000040F1 /* RequiredLogicTests.swift */; };
+		DEC0F50000000000000050F0 /* DecimalPlacesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC0F50000000000000050F1 /* DecimalPlacesTests.swift */; };
 		E20E53022F876E500088A4E4 /* DecoratorAPIDemoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20E53002F876E500088A4E4 /* DecoratorAPIDemoView.swift */; };
 		E2173C2F2F6937AF000A2A63 /* PageDeletableCopyableValidationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2173C2E2F6937AF000A2A63 /* PageDeletableCopyableValidationTests.swift */; };
 		E2173C312F6937B0000A2A64 /* PageCopyableDeletableReferenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2173C302F6937B0000A2A64 /* PageCopyableDeletableReferenceTests.swift */; };
@@ -944,6 +945,7 @@
 		DEC0F11000000000000000F1 /* DocumentEditorConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentEditorConfigTests.swift; sourceTree = "<group>"; };
 		DEC0F22000000000000000F2 /* DocumentEditorFieldLookupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentEditorFieldLookupTests.swift; sourceTree = "<group>"; };
 		DEC0F40000000000000040F1 /* RequiredLogicTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RequiredLogicTests.swift; sourceTree = "<group>"; };
+		DEC0F50000000000000050F1 /* DecimalPlacesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecimalPlacesTests.swift; sourceTree = "<group>"; };
 		E20E53002F876E500088A4E4 /* DecoratorAPIDemoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecoratorAPIDemoView.swift; sourceTree = "<group>"; };
 		E2173C2E2F6937AF000A2A63 /* PageDeletableCopyableValidationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PageDeletableCopyableValidationTests.swift; sourceTree = "<group>"; };
 		E2173C302F6937B0000A2A64 /* PageCopyableDeletableReferenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PageCopyableDeletableReferenceTests.swift; sourceTree = "<group>"; };
@@ -1323,6 +1325,7 @@
 				E2CE11B0CE11B04B000504A3 /* CellVisibilityLogicTest.swift */,
 				E2CE11B0CE11B04B000504B1 /* TableCellFormulaTests.swift */,
 				DEC0F40000000000000040F1 /* RequiredLogicTests.swift */,
+				DEC0F50000000000000050F1 /* DecimalPlacesTests.swift */,
 				E27061C62E797E12006BAD18 /* OnChangeHandler */,
 				134FC0792BDA82E9008B7030 /* JoyfillTests.swift */,
 				DEC0F22000000000000000F2 /* DocumentEditorFieldLookupTests.swift */,
@@ -3026,6 +3029,7 @@
 				E2CE11B0CE11B04D000504A3 /* CellVisibilityLogicTest.swift in Sources */,
 				E2CE11B0CE11B04D000504B1 /* TableCellFormulaTests.swift in Sources */,
 				DEC0F40000000000000040F0 /* RequiredLogicTests.swift in Sources */,
+				DEC0F50000000000000050F0 /* DecimalPlacesTests.swift in Sources */,
 				3682A4CC2E158D21005B73C3 /* FormulaTemplate_Write_ChartField.swift in Sources */,
 				362746762E26E266005B0FA7 /* FormulaTemplate_DateFieldTests.swift in Sources */,
 				E2B8E3E92E43803300AC6018 /* FormulaTemplate_TextFieldTests.swift in Sources */,

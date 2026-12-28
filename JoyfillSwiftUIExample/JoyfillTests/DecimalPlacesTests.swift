@@ -1,0 +1,404 @@
+import XCTest
+import Foundation
+import JoyfillModel
+@testable import Joyfill
+
+/// Unit tests for the NO-1646 `decimalPlaces` number-enforcement feature:
+/// the pure helpers in `Utility` (entry filtering, locale-aware parsing, rounding)
+/// and the dict-backed model properties on `JoyDocField` / `FieldTableColumn`.
+///
+/// Behavioral contract:
+/// - `decimalPlaces == 0` forces integer entry; `n > 0` caps the fraction at `n`.
+/// - Rounding is half away from zero (Excel `ROUND`), decimal-safe (no binary-float drift).
+/// - Both `.` and `,` are accepted as the decimal separator; a comma is never stripped.
+/// - Exponents are rejected.
+/// - When unset (`nil`), callers keep the previous behavior (not exercised here).
+final class DecimalPlacesTests: XCTestCase {
+
+    private let epsilon = 1e-9
+
+    // MARK: - roundToDecimalPlaces
+
+    func testRoundToZeroPlaces_halfRoundsAwayFromZero() {
+        XCTAssertEqual(Utility.roundToDecimalPlaces(6.5, 0), 7, accuracy: epsilon)
+        XCTAssertEqual(Utility.roundToDecimalPlaces(6.4, 0), 6, accuracy: epsilon)
+        XCTAssertEqual(Utility.roundToDecimalPlaces(6.6, 0), 7, accuracy: epsilon)
+        XCTAssertEqual(Utility.roundToDecimalPlaces(7.0, 0), 7, accuracy: epsilon)
+    }
+
+    func testRoundToZeroPlaces_negativeHalfRoundsAwayFromZero() {
+        XCTAssertEqual(Utility.roundToDecimalPlaces(-6.5, 0), -7, accuracy: epsilon)
+        XCTAssertEqual(Utility.roundToDecimalPlaces(-6.4, 0), -6, accuracy: epsilon)
+        XCTAssertEqual(Utility.roundToDecimalPlaces(-0.5, 0), -1, accuracy: epsilon)
+    }
+
+    func testRoundToOnePlace() {
+        XCTAssertEqual(Utility.roundToDecimalPlaces(6.55, 1), 6.6, accuracy: epsilon)
+        XCTAssertEqual(Utility.roundToDecimalPlaces(6.54, 1), 6.5, accuracy: epsilon)
+        XCTAssertEqual(Utility.roundToDecimalPlaces(6.549, 1), 6.5, accuracy: epsilon)
+        XCTAssertEqual(Utility.roundToDecimalPlaces(6.0, 1), 6.0, accuracy: epsilon)
+    }
+
+    func testRoundToTwoPlaces_classicFloatTraps() {
+        // 1.005 and 2.675 are the canonical binary-float rounding traps; Decimal avoids them.
+        XCTAssertEqual(Utility.roundToDecimalPlaces(1.005, 2), 1.01, accuracy: epsilon)
+        XCTAssertEqual(Utility.roundToDecimalPlaces(2.675, 2), 2.68, accuracy: epsilon)
+    }
+
+    func testRoundLeavesInRangeValueUnchangedWhenAlreadyShorter() {
+        XCTAssertEqual(Utility.roundToDecimalPlaces(3.1, 3), 3.1, accuracy: epsilon)
+        XCTAssertEqual(Utility.roundToDecimalPlaces(0, 0), 0, accuracy: epsilon)
+    }
+
+    // MARK: - parseNumber (no limit)
+
+    func testParseNoLimit_acceptsDotAndComma() {
+        XCTAssertEqual(Utility.parseNumber("6.5", decimalPlaces: nil), 6.5)
+        XCTAssertEqual(Utility.parseNumber("6,5", decimalPlaces: nil), 6.5)
+        XCTAssertEqual(Utility.parseNumber("-6.5", decimalPlaces: nil), -6.5)
+        XCTAssertEqual(Utility.parseNumber("1234", decimalPlaces: nil), 1234)
+    }
+
+    func testParseNoLimit_trimsWhitespace() {
+        XCTAssertEqual(Utility.parseNumber("  7  ", decimalPlaces: nil), 7)
+    }
+
+    func testParseNoLimit_rejectsExponentAndJunk() {
+        XCTAssertNil(Utility.parseNumber("1e3", decimalPlaces: nil))
+        XCTAssertNil(Utility.parseNumber("1E3", decimalPlaces: nil))
+        XCTAssertNil(Utility.parseNumber("abc", decimalPlaces: nil))
+        XCTAssertNil(Utility.parseNumber("", decimalPlaces: nil))
+        XCTAssertNil(Utility.parseNumber("   ", decimalPlaces: nil))
+        XCTAssertNil(Utility.parseNumber(".", decimalPlaces: nil))
+        XCTAssertNil(Utility.parseNumber("-", decimalPlaces: nil))
+    }
+
+    // MARK: - parseNumber (integer: decimalPlaces == 0)
+
+    func testParseZeroPlaces_roundsToInteger() {
+        XCTAssertEqual(Utility.parseNumber("6.5", decimalPlaces: 0), 7)
+        XCTAssertEqual(Utility.parseNumber("6,6", decimalPlaces: 0), 7)
+        XCTAssertEqual(Utility.parseNumber("6.4", decimalPlaces: 0), 6)
+        XCTAssertEqual(Utility.parseNumber("6", decimalPlaces: 0), 6)
+        XCTAssertEqual(Utility.parseNumber("-6.5", decimalPlaces: 0), -7)
+    }
+
+    func testParseZeroPlaces_wholeResultIsIntegerValued() {
+        // The parsed Double is whole, so ValueUnion encodes it as integer JSON downstream.
+        let parsed = Utility.parseNumber("6.5", decimalPlaces: 0)
+        XCTAssertNotNil(parsed)
+        XCTAssertEqual(parsed!.truncatingRemainder(dividingBy: 1), 0, accuracy: epsilon)
+    }
+
+    // MARK: - parseNumber (decimalPlaces > 0)
+
+    func testParseOnePlace_roundsAndAcceptsComma() {
+        XCTAssertEqual(Utility.parseNumber("6.55", decimalPlaces: 1), 6.6)
+        XCTAssertEqual(Utility.parseNumber("6.54", decimalPlaces: 1), 6.5)
+        XCTAssertEqual(Utility.parseNumber("6,55", decimalPlaces: 1), 6.6)
+        XCTAssertEqual(Utility.parseNumber("6", decimalPlaces: 1), 6)
+    }
+
+    func testParseTwoPlaces() {
+        XCTAssertEqual(Utility.parseNumber("1.005", decimalPlaces: 2), 1.01)
+        XCTAssertEqual(Utility.parseNumber("3.14159", decimalPlaces: 2), 3.14)
+    }
+
+    func testParseWithLimit_rejectsExponentAndEmpty() {
+        XCTAssertNil(Utility.parseNumber("1e3", decimalPlaces: 2))
+        XCTAssertNil(Utility.parseNumber("", decimalPlaces: 0))
+        XCTAssertNil(Utility.parseNumber("abc", decimalPlaces: 1))
+    }
+
+    func testParseTrailingSeparatorIsAccepted() {
+        // "6." is a partial-but-valid entry; Decimal parses it as 6.
+        XCTAssertEqual(Utility.parseNumber("6.", decimalPlaces: 1), 6)
+        XCTAssertEqual(Utility.parseNumber("6.", decimalPlaces: 0), 6)
+    }
+
+    // MARK: - enforceDecimalPlaces (integer: decimalPlaces == 0)
+
+    func testEnforceZeroPlaces_blocksSeparatorAndFraction() {
+        XCTAssertEqual(Utility.enforceDecimalPlaces("6", decimalPlaces: 0), "6")
+        XCTAssertEqual(Utility.enforceDecimalPlaces("123", decimalPlaces: 0), "123")
+        // The separator terminates input; trailing digits are not folded into the integer.
+        XCTAssertEqual(Utility.enforceDecimalPlaces("6.5", decimalPlaces: 0), "6")
+        XCTAssertEqual(Utility.enforceDecimalPlaces("6,5", decimalPlaces: 0), "6")
+        XCTAssertEqual(Utility.enforceDecimalPlaces("6.5.5", decimalPlaces: 0), "6")
+    }
+
+    func testEnforceZeroPlaces_keepsLeadingMinus() {
+        XCTAssertEqual(Utility.enforceDecimalPlaces("-6", decimalPlaces: 0), "-6")
+        XCTAssertEqual(Utility.enforceDecimalPlaces("-", decimalPlaces: 0), "-")
+    }
+
+    // MARK: - enforceDecimalPlaces (decimalPlaces > 0)
+
+    func testEnforceOnePlace_capsFraction() {
+        XCTAssertEqual(Utility.enforceDecimalPlaces("6.5", decimalPlaces: 1), "6.5")
+        XCTAssertEqual(Utility.enforceDecimalPlaces("6.55", decimalPlaces: 1), "6.5")
+        XCTAssertEqual(Utility.enforceDecimalPlaces("66.59", decimalPlaces: 1), "66.5")
+        XCTAssertEqual(Utility.enforceDecimalPlaces("6,55", decimalPlaces: 1), "6,5")
+    }
+
+    func testEnforceOnePlace_allowsPartialEntry() {
+        XCTAssertEqual(Utility.enforceDecimalPlaces("6.", decimalPlaces: 1), "6.")
+        XCTAssertEqual(Utility.enforceDecimalPlaces(".5", decimalPlaces: 1), ".5")
+    }
+
+    func testEnforceTwoPlaces() {
+        XCTAssertEqual(Utility.enforceDecimalPlaces("6.555", decimalPlaces: 2), "6.55")
+        XCTAssertEqual(Utility.enforceDecimalPlaces("6.5", decimalPlaces: 2), "6.5")
+        XCTAssertEqual(Utility.enforceDecimalPlaces("6", decimalPlaces: 2), "6")
+    }
+
+    func testEnforce_dropsOnlyOneSeparator() {
+        XCTAssertEqual(Utility.enforceDecimalPlaces("6.5.5", decimalPlaces: 2), "6.55")
+    }
+
+    func testEnforce_dropsLettersAndExponent() {
+        // Letters (including "e") are dropped, matching the cross-platform "1e3 -> 13" outcome.
+        XCTAssertEqual(Utility.enforceDecimalPlaces("1e3", decimalPlaces: 2), "13")
+        XCTAssertEqual(Utility.enforceDecimalPlaces("1a2", decimalPlaces: 2), "12")
+    }
+
+    func testEnforce_minusOnlyLeading() {
+        XCTAssertEqual(Utility.enforceDecimalPlaces("--6", decimalPlaces: 2), "-6")
+        XCTAssertEqual(Utility.enforceDecimalPlaces("6-", decimalPlaces: 2), "6")
+    }
+
+    // MARK: - Model round-trip: JoyDocField.decimalPlaces
+
+    func testFieldDecimalPlaces_readsFromDictionary() {
+        XCTAssertEqual(JoyDocField(field: ["decimalPlaces": 0]).decimalPlaces, 0)
+        XCTAssertEqual(JoyDocField(field: ["decimalPlaces": 2]).decimalPlaces, 2)
+    }
+
+    func testFieldDecimalPlaces_absentIsNil() {
+        XCTAssertNil(JoyDocField(field: [:]).decimalPlaces)
+    }
+
+    func testFieldDecimalPlaces_setterWritesDictionary() {
+        var field = JoyDocField(field: [:])
+        field.decimalPlaces = 3
+        XCTAssertEqual(field.decimalPlaces, 3)
+        XCTAssertEqual(field.dictionary["decimalPlaces"] as? Int, 3)
+    }
+
+    // MARK: - Model round-trip: FieldTableColumn.decimalPlaces
+
+    func testColumnDecimalPlaces_readsFromDictionary() {
+        XCTAssertEqual(FieldTableColumn(dictionary: ["decimalPlaces": 0]).decimalPlaces, 0)
+        XCTAssertEqual(FieldTableColumn(dictionary: ["decimalPlaces": 4]).decimalPlaces, 4)
+    }
+
+    func testColumnDecimalPlaces_absentIsNil() {
+        XCTAssertNil(FieldTableColumn(dictionary: [:]).decimalPlaces)
+    }
+
+    func testColumnDecimalPlaces_setterWritesDictionary() {
+        var column = FieldTableColumn(dictionary: [:])
+        column.decimalPlaces = 1
+        XCTAssertEqual(column.decimalPlaces, 1)
+        XCTAssertEqual(column.dictionary["decimalPlaces"] as? Int, 1)
+    }
+
+    // MARK: - exceedsDecimalPlaces (stored-value detection, used by validate())
+
+    func testExceeds_integerLimit() {
+        XCTAssertTrue(Utility.exceedsDecimalPlaces(6.5, decimalPlaces: 0))
+        XCTAssertTrue(Utility.exceedsDecimalPlaces(-6.5, decimalPlaces: 0))
+        XCTAssertFalse(Utility.exceedsDecimalPlaces(6.0, decimalPlaces: 0))
+        XCTAssertFalse(Utility.exceedsDecimalPlaces(100, decimalPlaces: 0))
+    }
+
+    func testExceeds_positiveLimit() {
+        XCTAssertFalse(Utility.exceedsDecimalPlaces(6.5, decimalPlaces: 1))
+        XCTAssertTrue(Utility.exceedsDecimalPlaces(6.55, decimalPlaces: 1))
+        XCTAssertFalse(Utility.exceedsDecimalPlaces(6.55, decimalPlaces: 2))
+        XCTAssertFalse(Utility.exceedsDecimalPlaces(6.50, decimalPlaces: 2))
+        XCTAssertTrue(Utility.exceedsDecimalPlaces(1.005, decimalPlaces: 2))
+    }
+
+    func testExceeds_noFalsePositiveOnCleanValues() {
+        // Values exactly representable within the limit are never flagged.
+        XCTAssertFalse(Utility.exceedsDecimalPlaces(0.3, decimalPlaces: 1))
+        XCTAssertFalse(Utility.exceedsDecimalPlaces(1234.5, decimalPlaces: 1))
+        XCTAssertFalse(Utility.exceedsDecimalPlaces(0, decimalPlaces: 3))
+    }
+
+    func testExceeds_floatDriftValueIsFlagged() {
+        // 0.1 + 0.2 = 0.30000000000000004 cannot sit in 2 places, so it is correctly flagged.
+        XCTAssertTrue(Utility.exceedsDecimalPlaces(0.1 + 0.2, decimalPlaces: 2))
+    }
+
+    // MARK: - validate() integration: flagging pre-existing stored values
+
+    private let fileID = "dp_file"
+    private let pageID = "dp_page"
+    private let numberFieldID = "dp_number_field"
+    private let tableFieldID = "dp_table_field"
+    private let numberColumnID = "dp_number_column"
+    private let rowID = "dp_row"
+    private let collectionFieldID = "dp_collection_field"
+    private let collectionColumnID = "dp_collection_column"
+    private let collectionRowID = "dp_collection_row"
+    private let collectionSchemaID = "dp_collection_schema"
+
+    private func documentEditor(_ document: JoyDoc) -> DocumentEditor {
+        DocumentEditor(
+            document: document,
+            config: DocumentEditorConfig(
+                license: ProcessInfo.processInfo.environment["JOYFILL_TEST_LICENSE"] ?? licenseKey,
+                validateSchema: false
+            )
+        )
+    }
+
+    private func page(fieldPositions: [[String: Any]]) -> [String: Any] {
+        ["_id": pageID, "name": "Page", "fieldPositions": fieldPositions,
+         "width": 816, "height": 1056, "cols": 8, "rowHeight": 8,
+         "layout": "grid", "presentation": "normal"]
+    }
+
+    private func fieldPosition(_ id: String, field: String, type: String) -> [String: Any] {
+        ["_id": id, "field": field, "type": type, "displayType": "original",
+         "x": 0, "y": 0, "width": 4, "height": 8]
+    }
+
+    private func wrap(fields: [[String: Any]], fieldPositions: [[String: Any]]) -> JoyDoc {
+        JoyDoc(dictionary: [
+            "_id": "doc-dp",
+            "files": [["_id": fileID, "pageOrder": [pageID],
+                       "pages": [page(fieldPositions: fieldPositions)]]],
+            "fields": fields,
+        ])
+    }
+
+    private func fieldStatus(_ editor: DocumentEditor, _ fieldID: String) -> ValidationStatus? {
+        editor.validate().fieldValidities.first(where: { $0.fieldId == fieldID })?.status
+    }
+
+    private func firstCellStatus(_ editor: DocumentEditor, field: String, column: String) -> ValidationStatus? {
+        editor.validate().fieldValidities.first(where: { $0.fieldId == field })?
+            .rowValidities?.first?.cellValidities.first(where: { $0.columnId == column })?.status
+    }
+
+    // --- Number field ---
+
+    private func numberFieldDoc(value: Any?, decimalPlaces: Int?) -> JoyDoc {
+        var field: [String: Any] = ["_id": numberFieldID, "file": fileID, "type": "number"]
+        if let value = value { field["value"] = value }
+        if let decimalPlaces = decimalPlaces { field["decimalPlaces"] = decimalPlaces }
+        return wrap(fields: [field],
+                    fieldPositions: [fieldPosition("fp-num", field: numberFieldID, type: "number")])
+    }
+
+    func testField_integerLimit_decimalStored_isInvalid() {
+        let editor = documentEditor(numberFieldDoc(value: 6.5, decimalPlaces: 0))
+        XCTAssertEqual(fieldStatus(editor, numberFieldID), .invalid)
+    }
+
+    func testField_integerLimit_wholeStored_isValid() {
+        let editor = documentEditor(numberFieldDoc(value: 6.0, decimalPlaces: 0))
+        XCTAssertEqual(fieldStatus(editor, numberFieldID), .valid)
+    }
+
+    func testField_noLimit_decimalStored_isValid() {
+        // Unset decimalPlaces: unchanged behavior, never flagged.
+        let editor = documentEditor(numberFieldDoc(value: 6.5, decimalPlaces: nil))
+        XCTAssertEqual(fieldStatus(editor, numberFieldID), .valid)
+    }
+
+    func testField_twoPlaces_tooManyDecimals_isInvalid() {
+        let editor = documentEditor(numberFieldDoc(value: 6.555, decimalPlaces: 2))
+        XCTAssertEqual(fieldStatus(editor, numberFieldID), .invalid)
+    }
+
+    func testField_onePlace_withinLimit_isValid() {
+        let editor = documentEditor(numberFieldDoc(value: 6.5, decimalPlaces: 1))
+        XCTAssertEqual(fieldStatus(editor, numberFieldID), .valid)
+    }
+
+    func testField_emptyValue_withLimit_isValid() {
+        // Empty (not typed, not present) is not a decimalPlaces violation.
+        let editor = documentEditor(numberFieldDoc(value: nil, decimalPlaces: 0))
+        XCTAssertEqual(fieldStatus(editor, numberFieldID), .valid)
+    }
+
+    // --- Table number column ---
+
+    private func tableDoc(columnDecimalPlaces: Int?, cellValue: Any?) -> JoyDoc {
+        var column: [String: Any] = ["_id": numberColumnID, "type": "number", "title": "Number Column"]
+        if let dp = columnDecimalPlaces { column["decimalPlaces"] = dp }
+        var cells: [String: Any] = [:]
+        if let cellValue = cellValue { cells[numberColumnID] = cellValue }
+        let tableField: [String: Any] = [
+            "_id": tableFieldID, "file": fileID, "type": "table",
+            "tableColumns": [column],
+            "tableColumnOrder": [numberColumnID],
+            "rowOrder": [rowID],
+            "value": [["_id": rowID, "cells": cells]],
+        ]
+        return wrap(fields: [tableField],
+                    fieldPositions: [fieldPosition("fp-table", field: tableFieldID, type: "table")])
+    }
+
+    func testTableCell_integerLimit_decimalStored_isInvalid() {
+        let editor = documentEditor(tableDoc(columnDecimalPlaces: 0, cellValue: 6.5))
+        XCTAssertEqual(firstCellStatus(editor, field: tableFieldID, column: numberColumnID), .invalid)
+        XCTAssertEqual(fieldStatus(editor, tableFieldID), .invalid)
+    }
+
+    func testTableCell_integerLimit_wholeStored_isValid() {
+        let editor = documentEditor(tableDoc(columnDecimalPlaces: 0, cellValue: 6.0))
+        XCTAssertEqual(firstCellStatus(editor, field: tableFieldID, column: numberColumnID), .valid)
+    }
+
+    func testTableCell_noLimit_decimalStored_isValid() {
+        let editor = documentEditor(tableDoc(columnDecimalPlaces: nil, cellValue: 6.5))
+        XCTAssertEqual(firstCellStatus(editor, field: tableFieldID, column: numberColumnID), .valid)
+    }
+
+    func testTableCell_twoPlaces_tooManyDecimals_isInvalid() {
+        let editor = documentEditor(tableDoc(columnDecimalPlaces: 2, cellValue: 6.555))
+        XCTAssertEqual(firstCellStatus(editor, field: tableFieldID, column: numberColumnID), .invalid)
+    }
+
+    // --- Collection number column ---
+
+    private func collectionDoc(columnDecimalPlaces: Int?, cellValue: Any?) -> JoyDoc {
+        var column: [String: Any] = ["_id": collectionColumnID, "type": "number", "title": "Number Column"]
+        if let dp = columnDecimalPlaces { column["decimalPlaces"] = dp }
+        var cells: [String: Any] = [:]
+        if let cellValue = cellValue { cells[collectionColumnID] = cellValue }
+        let collectionField: [String: Any] = [
+            "_id": collectionFieldID, "file": fileID, "type": "collection",
+            "value": [["_id": collectionRowID, "cells": cells]],
+            "schema": [
+                collectionSchemaID: [
+                    "title": "Main Collection", "root": true, "children": [],
+                    "tableColumns": [column],
+                ],
+            ],
+        ]
+        return wrap(fields: [collectionField],
+                    fieldPositions: [fieldPosition("fp-col", field: collectionFieldID, type: "collection")])
+    }
+
+    func testCollectionCell_integerLimit_decimalStored_isInvalid() {
+        let editor = documentEditor(collectionDoc(columnDecimalPlaces: 0, cellValue: 6.5))
+        XCTAssertEqual(firstCellStatus(editor, field: collectionFieldID, column: collectionColumnID), .invalid)
+        XCTAssertEqual(fieldStatus(editor, collectionFieldID), .invalid)
+    }
+
+    func testCollectionCell_integerLimit_wholeStored_isValid() {
+        let editor = documentEditor(collectionDoc(columnDecimalPlaces: 0, cellValue: 6.0))
+        XCTAssertEqual(firstCellStatus(editor, field: collectionFieldID, column: collectionColumnID), .valid)
+    }
+
+    func testCollectionCell_noLimit_decimalStored_isValid() {
+        let editor = documentEditor(collectionDoc(columnDecimalPlaces: nil, cellValue: 6.5))
+        XCTAssertEqual(firstCellStatus(editor, field: collectionFieldID, column: collectionColumnID), .valid)
+    }
+}
