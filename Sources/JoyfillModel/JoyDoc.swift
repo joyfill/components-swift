@@ -588,9 +588,12 @@ public struct JoyDocField: Equatable {
         set { dictionary["maxRows"] = newValue }
     }
     
-    /// Max decimal places for a number field; `0` forces integers, absent means no limit (current behavior).
+    /// Max decimal places for a number field; `0` forces integers, absent or out of the 0...10 range means no limit (current behavior).
     public var decimalPlaces: Int? {
-        get { dictionary["decimalPlaces"] as? Int }
+        get {
+            guard let places = dictionary["decimalPlaces"] as? Int, (0...10).contains(places) else { return nil }
+            return places
+        }
         set { dictionary["decimalPlaces"] = newValue }
     }
 
@@ -1149,9 +1152,12 @@ public struct FieldTableColumn {
         set { dictionary["number"] = newValue }
     }
 
-    /// Max decimal places for a number column; `0` forces integers, absent means no limit (current behavior).
+    /// Max decimal places for a number column; `0` forces integers, absent or out of the 0...10 range means no limit (current behavior).
     public var decimalPlaces: Int? {
-        get { dictionary["decimalPlaces"] as? Int }
+        get {
+            guard let places = dictionary["decimalPlaces"] as? Int, (0...10).contains(places) else { return nil }
+            return places
+        }
         set { dictionary["decimalPlaces"] = newValue }
     }
 

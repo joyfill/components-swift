@@ -203,6 +203,29 @@ final class DecimalPlacesTests: XCTestCase {
         XCTAssertEqual(column.dictionary["decimalPlaces"] as? Int, 1)
     }
 
+    // MARK: - Model: out-of-range decimalPlaces reads as absent (untrusted JSON)
+
+    func testFieldDecimalPlaces_outOfRangeReadsAsNil() {
+        // A negative value would make NSDecimalRound round to tens and silently rewrite data, so it is treated as absent.
+        XCTAssertNil(JoyDocField(field: ["decimalPlaces": -1]).decimalPlaces)
+        XCTAssertNil(JoyDocField(field: ["decimalPlaces": 11]).decimalPlaces)
+    }
+
+    func testFieldDecimalPlaces_rangeBoundsAreKept() {
+        XCTAssertEqual(JoyDocField(field: ["decimalPlaces": 0]).decimalPlaces, 0)
+        XCTAssertEqual(JoyDocField(field: ["decimalPlaces": 10]).decimalPlaces, 10)
+    }
+
+    func testColumnDecimalPlaces_outOfRangeReadsAsNil() {
+        XCTAssertNil(FieldTableColumn(dictionary: ["decimalPlaces": -1]).decimalPlaces)
+        XCTAssertNil(FieldTableColumn(dictionary: ["decimalPlaces": 11]).decimalPlaces)
+    }
+
+    func testColumnDecimalPlaces_rangeBoundsAreKept() {
+        XCTAssertEqual(FieldTableColumn(dictionary: ["decimalPlaces": 0]).decimalPlaces, 0)
+        XCTAssertEqual(FieldTableColumn(dictionary: ["decimalPlaces": 10]).decimalPlaces, 10)
+    }
+
     // MARK: - exceedsDecimalPlaces (stored-value detection, used by validate())
 
     func testExceeds_integerLimit() {
@@ -400,5 +423,40 @@ final class DecimalPlacesTests: XCTestCase {
     func testCollectionCell_noLimit_decimalStored_isValid() {
         let editor = documentEditor(collectionDoc(columnDecimalPlaces: nil, cellValue: 6.5))
         XCTAssertEqual(firstCellStatus(editor, field: collectionFieldID, column: collectionColumnID), .valid)
+    }
+
+    // MARK: - Formula result rounding (end-to-end through updateFieldWithFormulaResult)
+
+    private func numberFieldFormulaDoc(expression: String, decimalPlaces: Int?) -> JoyDoc {
+        var field: [String: Any] = [
+            "_id": numberFieldID, "file": fileID, "type": "number",
+            "formulas": [["_id": "dp_applied", "formula": "dp_formula", "key": "value"]],
+        ]
+        if let decimalPlaces = decimalPlaces { field["decimalPlaces"] = decimalPlaces }
+        return JoyDoc(dictionary: [
+            "_id": "doc-dp",
+            "files": [["_id": fileID, "pageOrder": [pageID],
+                       "pages": [page(fieldPositions: [fieldPosition("fp-num", field: numberFieldID, type: "number")])]]],
+            "fields": [field],
+            "formulas": [["_id": "dp_formula", "desc": "constant", "type": "calc",
+                          "scope": "private", "expression": expression]],
+        ])
+    }
+
+    func testFieldFormula_resultRoundedToLimit() {
+        // 6.28318 / 2 = 3.14159; decimalPlaces 2 must store 3.14, not the raw result.
+        let editor = documentEditor(numberFieldFormulaDoc(expression: "6.28318 / 2", decimalPlaces: 2))
+        XCTAssertEqual(editor.field(fieldID: numberFieldID)?.value?.number ?? .nan, 3.14, accuracy: 1e-9)
+    }
+
+    func testFieldFormula_noLimitKeepsFullPrecision() {
+        let editor = documentEditor(numberFieldFormulaDoc(expression: "6.28318 / 2", decimalPlaces: nil))
+        XCTAssertEqual(editor.field(fieldID: numberFieldID)?.value?.number ?? .nan, 3.14159, accuracy: 1e-9)
+    }
+
+    func testFieldFormula_outOfRangeLimitDoesNotRewrite() {
+        // decimalPlaces -1 reads as absent, so 13 / 2 stays 6.5 instead of rounding to 10.
+        let editor = documentEditor(numberFieldFormulaDoc(expression: "13 / 2", decimalPlaces: -1))
+        XCTAssertEqual(editor.field(fieldID: numberFieldID)?.value?.number ?? .nan, 6.5, accuracy: 1e-9)
     }
 }
