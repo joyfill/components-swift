@@ -388,6 +388,73 @@ final class DocumentEditorChangeHandlerMetadataTests: XCTestCase {
         XCTAssertEqual(row?.metadata?.dictionary["activityDate"] as? String, "2026-01-15", "row metadata must survive a table cell edit")
     }
 
+    /// End-to-end: the symptom of lost metadata in the data the host *persists*, which
+    /// travels through the emitted `rowUpdate` onChange event — not the in-memory field value.
+    /// With `callOnChange: true` (the real user flow), that event must carry the row's metadata.
+    /// Before the `changeCell` fix this emitted a `rowUpdate` with no metadata, so the host dropped it.
+    func testTableRowMetadataEmittedInRowUpdateEventOnInAppCellEdit() {
+        let document = createTestDocument()
+        let editor = documentEditor(document: document)
+
+        // Seed row-level metadata via the known-good rowUpdate path.
+        let seed = Change(
+            v: 1,
+            sdk: "swift",
+            target: "field.value.rowUpdate",
+            _id: editor.documentID ?? "",
+            identifier: editor.documentIdentifier,
+            fileId: fileID,
+            pageId: pageID,
+            fieldId: tableFieldID,
+            fieldIdentifier: editor.field(fieldID: tableFieldID)?.identifier,
+            fieldPositionId: tableFieldPositionId,
+            change: [
+                "rowId": existingRowId,
+                "row": [
+                    "_id": existingRowId,
+                    "cells": [textColumnID: "Seeded"],
+                    "metadata": [
+                        "linkType": "tableRowToField",
+                        "linkedPageId": "page_seed",
+                        "activityDate": "2026-01-15"
+                    ]
+                ]
+            ],
+            createdOn: Date().timeIntervalSince1970
+        )
+        editor.change(changes: [seed])
+        waitForMainQueue()
+
+        // Attach the capture only now, so it sees the in-app edit's event, not the seed's.
+        var capturedRow: [String: Any]?
+        editor.events = CaptureFormChangeEvent { changes, _ in
+            for change in changes where change.target == "field.value.rowUpdate" {
+                if let emittedRow = change.change?["row"] as? [String: Any],
+                   emittedRow["_id"] as? String == self.existingRowId {
+                    capturedRow = emittedRow
+                }
+            }
+        }
+
+        // Simulate a user editing the text cell with the onChange event enabled (the real flow).
+        let vm = createTableViewModel(documentEditor: editor)
+        waitForMainQueue()
+        let colIndex = vm.tableDataModel.tableColumns.firstIndex(where: { $0.id == textColumnID }) ?? 0
+        guard var editedCell = vm.tableDataModel.filteredcellModels
+            .first(where: { $0.rowID == existingRowId })?
+            .cells.first(where: { $0.data.id == textColumnID })?.data else {
+            return XCTFail("text cell not found for the seeded row")
+        }
+        editedCell.title = "Edited in app"
+        _ = vm.cellDidChange(rowId: existingRowId, colIndex: colIndex, cellDataModel: editedCell, isNestedCell: false, callOnChange: true)
+        waitForMainQueue()
+
+        XCTAssertNotNil(capturedRow, "an in-app table cell edit must emit a rowUpdate onChange event")
+        let emittedMetadata = capturedRow?["metadata"] as? [String: Any]
+        XCTAssertNotNil(emittedMetadata, "the emitted rowUpdate event must include the row's metadata")
+        XCTAssertEqual(emittedMetadata?["activityDate"] as? String, "2026-01-15", "emitted rowUpdate metadata must survive a table cell edit")
+    }
+
     /// Same scenario for a collection row: editing a cell must keep the row's metadata.
     func testCollectionRowMetadataPreservedOnInAppCellEdit() async throws {
         let document = createTestDocument()
