@@ -226,6 +226,62 @@ final class DecimalPlacesTests: XCTestCase {
         XCTAssertEqual(FieldTableColumn(dictionary: ["decimalPlaces": 10]).decimalPlaces, 10)
     }
 
+    // MARK: - Model: JSONSerialization round-trip
+
+    func testDecimalPlaces_decodedFromJSONData() throws {
+        let json = """
+        {
+          "_id": "doc-dp-json",
+          "files": [{
+            "_id": "dp_file",
+            "pageOrder": ["dp_page"],
+            "pages": [{
+              "_id": "dp_page",
+              "name": "Page",
+              "fieldPositions": [
+                { "_id": "fp-num", "field": "f-int", "type": "number", "displayType": "original", "x": 0, "y": 0, "width": 4, "height": 8 },
+                { "_id": "fp-table", "field": "f-table", "type": "table", "displayType": "original", "x": 0, "y": 8, "width": 4, "height": 8 }
+              ],
+              "width": 816, "height": 1056, "cols": 8, "rowHeight": 8,
+              "layout": "grid", "presentation": "normal"
+            }]
+          }],
+          "fields": [
+            { "_id": "f-int", "file": "dp_file", "type": "number", "decimalPlaces": 2 },
+            { "_id": "f-whole-double", "file": "dp_file", "type": "number", "decimalPlaces": 2.0 },
+            { "_id": "f-fractional", "file": "dp_file", "type": "number", "decimalPlaces": 2.5 },
+            {
+              "_id": "f-table",
+              "file": "dp_file",
+              "type": "table",
+              "tableColumns": [
+                { "_id": "c-int", "type": "number", "title": "Int", "decimalPlaces": 2 },
+                { "_id": "c-whole-double", "type": "number", "title": "WholeDouble", "decimalPlaces": 2.0 },
+                { "_id": "c-fractional", "type": "number", "title": "Fractional", "decimalPlaces": 2.5 }
+              ],
+              "tableColumnOrder": ["c-int", "c-whole-double", "c-fractional"],
+              "rowOrder": [],
+              "value": []
+            }
+          ]
+        }
+        """
+
+        let data = try XCTUnwrap(json.data(using: .utf8))
+        let dict = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let doc = JoyDoc(dictionary: dict)
+
+        XCTAssertEqual(doc.fields.first(where: { $0.id == "f-int" })?.decimalPlaces, 2)
+        // JSONSerialization bridges whole-number NSNumber values (2.0) to Int on Apple platforms.
+        XCTAssertEqual(doc.fields.first(where: { $0.id == "f-whole-double" })?.decimalPlaces, 2)
+        XCTAssertNil(doc.fields.first(where: { $0.id == "f-fractional" })?.decimalPlaces)
+
+        let columns = doc.fields.first(where: { $0.id == "f-table" })?.tableColumns
+        XCTAssertEqual(columns?.first(where: { $0.id == "c-int" })?.decimalPlaces, 2)
+        XCTAssertEqual(columns?.first(where: { $0.id == "c-whole-double" })?.decimalPlaces, 2)
+        XCTAssertNil(columns?.first(where: { $0.id == "c-fractional" })?.decimalPlaces)
+    }
+
     // MARK: - exceedsDecimalPlaces (stored-value detection, used by validate())
 
     func testExceeds_integerLimit() {
