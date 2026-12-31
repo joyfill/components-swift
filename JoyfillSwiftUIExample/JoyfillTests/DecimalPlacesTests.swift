@@ -515,4 +515,110 @@ final class DecimalPlacesTests: XCTestCase {
         let editor = documentEditor(numberFieldFormulaDoc(expression: "13 / 2", decimalPlaces: -1))
         XCTAssertEqual(editor.field(fieldID: numberFieldID)?.value?.number ?? .nan, 6.5, accuracy: 1e-9)
     }
+
+    // MARK: - roundedCellValue (new-row default rounding helper)
+
+    private func numberColumn(decimalPlaces: Int?) -> FieldTableColumn {
+        var dict: [String: Any] = ["_id": numberColumnID, "type": "number"]
+        if let decimalPlaces = decimalPlaces { dict["decimalPlaces"] = decimalPlaces }
+        return FieldTableColumn(dictionary: dict)
+    }
+
+    func testRoundedCellValue_roundsNumberToColumnLimit() {
+        XCTAssertEqual(Utility.roundedCellValue(.double(1.239), for: numberColumn(decimalPlaces: 2)).number ?? .nan, 1.24, accuracy: 1e-9)
+        XCTAssertEqual(Utility.roundedCellValue(.double(6.5), for: numberColumn(decimalPlaces: 0)).number ?? .nan, 7, accuracy: 1e-9)
+    }
+
+    func testRoundedCellValue_noLimitPassesThrough() {
+        XCTAssertEqual(Utility.roundedCellValue(.double(1.239), for: numberColumn(decimalPlaces: nil)).number ?? .nan, 1.239, accuracy: 1e-9)
+    }
+
+    func testRoundedCellValue_nonNumberColumnPassesThrough() {
+        let textColumn = FieldTableColumn(dictionary: ["_id": "c", "type": "text", "decimalPlaces": 2])
+        XCTAssertEqual(Utility.roundedCellValue(.string("1.239"), for: textColumn).text, "1.239")
+    }
+
+    // MARK: - addRow default rounding (end-to-end: stored cell + emitted event + validation)
+
+    /// A table with one number column carrying a column-level default `value` and no existing rows,
+    /// so `addRow()` must materialize the default through `getCellValues()`.
+    private func tableDefaultDoc(columnDecimalPlaces: Int?, columnDefault: Any) -> JoyDoc {
+        var column: [String: Any] = ["_id": numberColumnID, "type": "number", "title": "Number Column", "value": columnDefault]
+        if let dp = columnDecimalPlaces { column["decimalPlaces"] = dp }
+        let tableField: [String: Any] = [
+            "_id": tableFieldID, "file": fileID, "type": "table",
+            "tableColumns": [column],
+            "tableColumnOrder": [numberColumnID],
+            "rowOrder": [],
+            "value": [],
+        ]
+        return wrap(fields: [tableField],
+                    fieldPositions: [fieldPosition("fp-table", field: tableFieldID, type: "table")])
+    }
+
+    private func tableViewModel(_ editor: DocumentEditor) -> TableViewModel {
+        let field = editor.field(fieldID: tableFieldID)
+        let header = FieldHeaderModel(title: field?.title, required: field?.required,
+                                      tipDescription: field?.tipDescription, tipTitle: field?.tipTitle,
+                                      tipVisible: field?.tipVisible,
+                                      visibleLimitInFields: editor.decoratorConfig.visibleLimitInFields)
+        guard let model = TableDataModel(fieldHeaderModel: header, mode: .fill, documentEditor: editor,
+                                         fieldIdentifier: FieldIdentifier(fieldID: tableFieldID, pageID: pageID, fileID: fileID)) else {
+            fatalError("TableDataModel not built")
+        }
+        return TableViewModel(tableDataModel: model)
+    }
+
+    private func newRowNumber(_ editor: DocumentEditor) -> Double? {
+        editor.field(fieldID: tableFieldID)?.value?.valueElements?.last?.cells?[numberColumnID]?.number
+    }
+
+    func testAddRow_roundsNumberDefault_cellEmittedAndValidationAgree() {
+        var captured: [Change] = []
+        let events = DPChangeCapture { captured.append(contentsOf: $0) }
+        let editor = DocumentEditor(
+            document: tableDefaultDoc(columnDecimalPlaces: 2, columnDefault: 1.239),
+            config: DocumentEditorConfig(events: events,
+                                         license: ProcessInfo.processInfo.environment["JOYFILL_TEST_LICENSE"] ?? licenseKey,
+                                         validateSchema: false))
+        tableViewModel(editor).addRow()
+
+        // 1. Stored cell is rounded to the column limit (1.239 -> 1.24), not flagged as-is.
+        XCTAssertEqual(newRowNumber(editor) ?? .nan, 1.24, accuracy: 1e-9)
+
+        // 2. The emitted rowCreate event carries the same rounded value.
+        let rowCreate = captured.first(where: { $0.target == "field.value.rowCreate" })
+        let emittedCells = (rowCreate?.change?["row"] as? [String: Any])?["cells"] as? [String: Any]
+        XCTAssertEqual((emittedCells?[numberColumnID] as? NSNumber)?.doubleValue ?? .nan, 1.24, accuracy: 1e-9)
+
+        // 3. The new row validates clean because the default was rounded on create.
+        XCTAssertEqual(firstCellStatus(editor, field: tableFieldID, column: numberColumnID), .valid)
+        XCTAssertEqual(fieldStatus(editor, tableFieldID), .valid)
+    }
+
+    func testAddRow_zeroPlacesDefault_roundsToInteger() {
+        let editor = documentEditor(tableDefaultDoc(columnDecimalPlaces: 0, columnDefault: 6.5))
+        tableViewModel(editor).addRow()
+        XCTAssertEqual(newRowNumber(editor) ?? .nan, 7, accuracy: 1e-9)
+        XCTAssertEqual(firstCellStatus(editor, field: tableFieldID, column: numberColumnID), .valid)
+    }
+
+    func testAddRow_noLimitDefault_isUnchanged() {
+        // No limit: the default is copied as-is, exactly as before this change.
+        let editor = documentEditor(tableDefaultDoc(columnDecimalPlaces: nil, columnDefault: 1.239))
+        tableViewModel(editor).addRow()
+        XCTAssertEqual(newRowNumber(editor) ?? .nan, 1.239, accuracy: 1e-9)
+    }
+}
+
+/// Captures emitted `Change`s so a test can assert the value the SDK persisted and emitted.
+private final class DPChangeCapture: FormChangeEvent {
+    private let onChanges: ([Change]) -> Void
+    init(_ onChanges: @escaping ([Change]) -> Void) { self.onChanges = onChanges }
+    func onChange(changes: [Change], document: JoyDoc) { onChanges(changes) }
+    func onFocus(event: Joyfill.Event) {}
+    func onBlur(event: Joyfill.Event) {}
+    func onUpload(event: UploadEvent) {}
+    func onCapture(event: CaptureEvent) {}
+    func onError(error: JoyfillError) {}
 }

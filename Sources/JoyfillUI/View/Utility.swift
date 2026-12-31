@@ -84,6 +84,12 @@ class Utility {
         return doubleFromDecimal(decimal)
     }
     
+    /// Rounds a number column's default value to its `decimalPlaces` limit when one is set, so a new row matches entry rules; other values and limitless columns pass through.
+    static func roundedCellValue(_ value: ValueUnion, for column: FieldTableColumn) -> ValueUnion {
+        guard column.type == .number, let places = column.decimalPlaces, let number = value.number else { return value }
+        return .double(roundToDecimalPlaces(number, places))
+    }
+
     static func getCellWidth(type: ColumnTypes, format: DateFormatType) -> CGFloat {
         switch type {
 //        case .block:

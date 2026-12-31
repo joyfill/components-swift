@@ -351,9 +351,11 @@ class TableViewModel: ObservableObject, TableDataViewModelProtocol {
             
             if change.isEmpty {
                 // No filter Applied, Extract default value if present
-                if let defaultValue = tableDataModel.tableColumns.first(where: { $0.id == columnId })?.value,
+                if let column = tableDataModel.tableColumns.first(where: { $0.id == columnId }),
+                   let defaultValue = column.value,
                    JoyfillDocContext.formulaSource(of: defaultValue.text) == nil {
-                    cellValues[columnId] = defaultValue
+                    // Round a number default to the column's limit so the new row isn't flagged invalid on create.
+                    cellValues[columnId] = Utility.roundedCellValue(defaultValue, for: column)
                 }
             } else {
                 // Filter Applied based on column type
