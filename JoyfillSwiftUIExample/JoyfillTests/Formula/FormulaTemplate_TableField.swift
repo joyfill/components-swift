@@ -888,6 +888,174 @@ class TestFormulaTemplate_TableField: XCTestCase {
         XCTAssertEqual(rows.first?.cells?[colB]?.text, "manual", "The manual note must survive a failed map")
     }
 
+    // MARK: - Partial map failure (reviewer)
+
+    /// Source table + a destination that maps each row with a division into a mapped cell, plus an unmapped
+    /// `note` column, so a single row's `10 / 0` failure can be observed against a seeded manual note.
+    private func buildDivisionMappedDoc(srcRows: [ValueElement], destRows: [ValueElement]) -> JoyDoc {
+        let noteCol = "note"
+        func srcColumns() -> [FieldTableColumn] {
+            [
+                FieldTableColumn(dictionary: ["_id": srcName, "type": "text", "title": srcName, "width": 0, "identifier": "col_\(srcName)"]),
+                FieldTableColumn(dictionary: ["_id": srcQty, "type": "number", "title": srcQty, "width": 0, "identifier": "col_\(srcQty)"])
+            ]
+        }
+        func destColumns() -> [FieldTableColumn] {
+            srcColumns() + [FieldTableColumn(dictionary: ["_id": noteCol, "type": "text", "title": noteCol, "width": 0, "identifier": "col_\(noteCol)"])]
+        }
+
+        var source = JoyDocField()
+        source.type = "table"
+        source.id = srcTableID
+        source.identifier = "field_\(srcTableID)"
+        source.title = "Source Table"
+        source.file = guardFileID
+        source.tableColumns = srcColumns()
+        source.tableColumnOrder = [srcName, srcQty]
+        source.rowOrder = srcRows.compactMap { $0.id }
+        source.value = .valueElementArray(srcRows)
+
+        var dest = JoyDocField()
+        dest.type = "table"
+        dest.id = dstTableID
+        dest.identifier = "field_\(dstTableID)"
+        dest.title = "Destination Table"
+        dest.file = guardFileID
+        dest.tableColumns = destColumns()
+        dest.tableColumnOrder = [srcName, srcQty, noteCol]
+        dest.rowOrder = destRows.compactMap { $0.id }
+        dest.value = .valueElementArray(destRows)
+        dest.formulas = [AppliedFormula(dictionary: ["_id": "af_map", "formula": "fMap", "key": "value"])]
+
+        var document = JoyDoc()
+            .setDocument()
+            .setFile()
+            .setMobileView()
+            .setPageFieldInMobileView()
+            .setPageField()
+        document.fields.append(source)
+        document.fields.append(dest)
+        document = document.setFieldPositionToPage(pageId: guardPageID, idAndTypes: [srcTableID: .table, dstTableID: .table])
+        document.formulas = [Formula(dictionary: ["_id": "fMap", "type": "calc", "expression": "map(\(srcTableID), (r) -> {_key: r.name, name: r.name, qty: 10 / r.qty})"])]
+        return document
+    }
+
+    /// Repro (reviewer, FAILING): a PARTIAL map failure must not silently drop the failed row or its manual
+    /// note. Covers the 2 -> 0 -> 2 edit: only the failed row is affected and its note survives the round trip.
+    func testPartialMapFailureKeepsFailedRowAndNote() throws {
+        let idB = "\(dstTableID)_B"
+        let srcRows = [
+            ValueElement(dictionary: ["_id": "r1", "cells": [srcName: "A", srcQty: 2]]),
+            ValueElement(dictionary: ["_id": "r2", "cells": [srcName: "B", srcQty: 2]])
+        ]
+        let destRows = [
+            ValueElement(dictionary: ["_id": "\(dstTableID)_A", "cells": [srcName: "A", srcQty: 5, "note": "noteA"]]),
+            ValueElement(dictionary: ["_id": idB, "cells": [srcName: "B", srcQty: 5, "note": "noteB"]])
+        ]
+        let editor = DocumentEditor(document: buildDivisionMappedDoc(srcRows: srcRows, destRows: destRows), config: DocumentEditorConfig(validateSchema: false))
+
+        XCTAssertEqual(editor.field(fieldID: dstTableID)?.value?.valueElements?.count, 2, "Baseline: both rows map")
+
+        // 2 -> 0: the second source row now fails (10 / 0).
+        let src1 = editor.field(fieldID: srcTableID)?.value?.valueElements ?? []
+        editor.bulkEdit(changes: ["r2": [srcQty: .int(0)]], selectedRows: ["r2"], fieldIdentifier: srcFieldIdentifier(), fieldData: src1)
+
+        let afterFail = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        let rowB = afterFail.first(where: { $0.id == idB })
+        XCTAssertNotNil(rowB, "A single failed mapping must not delete that row")
+        XCTAssertEqual(rowB?.cells?["note"]?.text, "noteB", "The failed row must keep its manual note")
+
+        // 0 -> 2: the row recovers; its note must still be there.
+        let src2 = editor.field(fieldID: srcTableID)?.value?.valueElements ?? []
+        editor.bulkEdit(changes: ["r2": [srcQty: .int(2)]], selectedRows: ["r2"], fieldIdentifier: srcFieldIdentifier(), fieldData: src2)
+
+        let recovered = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements).first(where: { $0.id == idB })
+        XCTAssertEqual(recovered?.cells?["note"]?.text, "noteB", "The note must survive the 2 -> 0 -> 2 round trip")
+    }
+
+    /// Nested collection (systems -> assets) flattened into a table whose inner map divides by an asset's
+    /// `qty`; an asset with qty 0 fails just that leaf. Dest carries an unmapped `note` column.
+    private func buildNestedCollectionDivisionDoc(destRows: [ValueElement]) -> JoyDoc {
+        func asset(_ id: String, _ name: String, _ qty: Int) -> [String: Any] {
+            ["_id": id, "cells": [assetNameCol: name, srcQty: qty]]
+        }
+        let rootSchema: [String: Any] = ["title": "Systems", "root": true, "children": [assetsSchemaKey],
+                                         "tableColumns": [["_id": riserCol, "type": "text", "title": riserCol]]]
+        let assetSchema: [String: Any] = ["title": "Assets", "root": false, "children": [String](),
+                                          "tableColumns": [["_id": assetNameCol, "type": "text", "title": assetNameCol],
+                                                           ["_id": srcQty, "type": "number", "title": srcQty]]]
+
+        var source = JoyDocField()
+        source.type = "collection"
+        source.id = nestedCollectionID
+        source.identifier = "field_\(nestedCollectionID)"
+        source.title = "Systems"
+        source.file = guardFileID
+        source.dictionary["schema"] = ["sysRoot": rootSchema, assetsSchemaKey: assetSchema]
+        source.value = .valueElementArray([
+            ValueElement(dictionary: ["_id": "s1", "cells": [riserCol: "R1"],
+                                      "children": [assetsSchemaKey: ["value": [asset("a1", "Pump", 2), asset("a2", "Valve", 0)]]]]),
+            ValueElement(dictionary: ["_id": "s2", "cells": [riserCol: "R2"],
+                                      "children": [assetsSchemaKey: ["value": [asset("a3", "Gauge", 2)]]]])
+        ])
+
+        var dest = JoyDocField()
+        dest.type = "table"
+        dest.id = dstTableID
+        dest.identifier = "field_\(dstTableID)"
+        dest.title = "Flattened Assets"
+        dest.file = guardFileID
+        dest.tableColumns = [
+            FieldTableColumn(dictionary: ["_id": assetNameCol, "type": "text", "title": assetNameCol, "width": 0, "identifier": "col_\(assetNameCol)"]),
+            FieldTableColumn(dictionary: ["_id": "computed", "type": "number", "title": "computed", "width": 0, "identifier": "col_computed"]),
+            FieldTableColumn(dictionary: ["_id": "note", "type": "text", "title": "note", "width": 0, "identifier": "col_note"])
+        ]
+        dest.tableColumnOrder = [assetNameCol, "computed", "note"]
+        dest.rowOrder = destRows.compactMap { $0.id }
+        dest.value = .valueElementArray(destRows)
+        dest.formulas = [AppliedFormula(dictionary: ["_id": "af_map", "formula": "fMap", "key": "value"])]
+
+        var document = JoyDoc()
+            .setDocument()
+            .setFile()
+            .setMobileView()
+            .setPageFieldInMobileView()
+            .setPageField()
+        document.fields.append(source)
+        document.fields.append(dest)
+        document = document.setFieldPositionToPage(pageId: guardPageID, idAndTypes: [nestedCollectionID: .collection, dstTableID: .table])
+        let expression = "flatMap(\(nestedCollectionID), (s) -> map(s.children.\(assetsSchemaKey), (a) -> {_key: a.\(assetNameCol), \(assetNameCol): a.\(assetNameCol), computed: 10 / a.\(srcQty)}))"
+        document.formulas = [Formula(dictionary: ["_id": "fMap", "type": "calc", "expression": expression])]
+        return document
+    }
+
+    /// Repro (reviewer, FAILING): an inner `map` failure inside `flatMap` (one asset's `10 / 0`) must not
+    /// silently drop that leaf row or its manual note while the other flattened rows remain.
+    func testInnerMapFailureInFlatMapKeepsRowAndNote() throws {
+        let valveID = "\(dstTableID)_Valve"
+        let destRows = [
+            ValueElement(dictionary: ["_id": "\(dstTableID)_Pump", "cells": [assetNameCol: "Pump", "computed": 5, "note": "notePump"]]),
+            ValueElement(dictionary: ["_id": valveID, "cells": [assetNameCol: "Valve", "computed": 5, "note": "noteValve"]]),
+            ValueElement(dictionary: ["_id": "\(dstTableID)_Gauge", "cells": [assetNameCol: "Gauge", "computed": 5, "note": "noteGauge"]])
+        ]
+        let editor = DocumentEditor(document: buildNestedCollectionDivisionDoc(destRows: destRows), config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        let valve = rows.first(where: { $0.id == valveID })
+        XCTAssertNotNil(valve, "A failed inner-map leaf must not be dropped from the flattened table")
+        XCTAssertEqual(valve?.cells?["note"]?.text, "noteValve", "The failed leaf must keep its manual note")
+    }
+
+    /// Guard (reviewer, passes today): a genuinely empty FILTER is an intentional removal, so the table must
+    /// still clear — the eventual failure fix must not over-preserve rows a filter legitimately drops.
+    func testGenuineEmptyFilterStillClearsTable() throws {
+        let seeded = ValueElement(dictionary: ["_id": "\(guardTableID)_r1", "cells": [colA: "x", colB: "manual"]])
+        let doc = buildPopulatedTableDoc(expression: "filter([{col_a: \"x\"}], (r) -> false)", destRows: [seeded])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        XCTAssertEqual(editor.field(fieldID: guardTableID)?.value?.valueElements?.count ?? 0, 0, "A genuinely empty filter must still clear the table")
+    }
+
     // MARK: - Empty source / empty result (reviewer #1, #2)
 
     /// Regression (#1): deleting EVERY source collection row through the collection UI's own path

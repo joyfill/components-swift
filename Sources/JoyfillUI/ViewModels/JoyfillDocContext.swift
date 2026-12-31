@@ -1961,22 +1961,43 @@ class JoyfillDocContext: EvaluationContext {
         }
     }
     
+    /// True when the field's table formula produced fewer rows than its source holds, i.e. a MAP item was
+    /// dropped by a failure (not an intentional removal, which never reaches this path). MAP is 1:1, so a
+    /// shorter result means failures; FLATMAP(MAP(...)) compares against the total inner-source rows. Only the
+    /// feature's own shapes are recognised — anything else returns false (no preserve), matching prior behaviour.
+    private func tableFormulaDroppedRows(field: JoyDocField, result value: FormulaValue) -> Bool {
+        guard case .array(let resultRows) = value,
+              let formulaInfo = getFormulaForField(field),
+              case .success(let ast) = parser.parse(formula: formulaInfo.formulaString),
+              case .functionCall(let name, let arguments) = ast,
+              let sourceNode = arguments.first else { return false }
+
+        if name.uppercased() == "MAP" {
+            guard case .success(.array(let source)) = evaluator.evaluate(node: sourceNode, context: self) else { return false }
+            return resultRows.count < source.count
+        }
+
+        // FLATMAP(source, (s) -> MAP(s.<nested>, ...)): expected rows = sum of each outer item's inner source.
+        if name.uppercased() == "FLATMAP", arguments.count >= 2,
+           case .lambda(let params, let body) = arguments[1], let outerParam = params.first,
+           case .functionCall(let innerName, let innerArgs) = body, innerName.uppercased() == "MAP",
+           let innerSourceNode = innerArgs.first,
+           case .success(.array(let outer)) = evaluator.evaluate(node: sourceNode, context: self) {
+            var expected = 0
+            for item in outer {
+                let itemContext = contextByAdding(variable: outerParam, value: item)
+                if case .success(.array(let innerSource)) = evaluator.evaluate(node: innerSourceNode, context: itemContext) {
+                    expected += innerSource.count
+                }
+            }
+            return resultRows.count < expected
+        }
+        return false
+    }
+
     /// Updates a field's value based on a formula evaluation result
     /// - Parameters:
     ///   - identifier: The field identifier
-    /// True when a top-level MAP collapsed a non-empty source to an empty result (every row's mapping failed), so the table must not be cleared.
-    private func tableMapResultCollapsedByFailure(field: JoyDocField, result value: FormulaValue) -> Bool {
-        guard case .array(let rows) = value, rows.isEmpty else { return false }
-        guard let formulaInfo = getFormulaForField(field),
-              case .success(let ast) = parser.parse(formula: formulaInfo.formulaString),
-              case .functionCall(let name, let arguments) = ast,
-              name.uppercased() == "MAP",
-              let sourceNode = arguments.first else { return false }
-        guard case .success(let sourceValue) = evaluator.evaluate(node: sourceNode, context: self),
-              case .array(let sourceRows) = sourceValue else { return false }
-        return !sourceRows.isEmpty
-    }
-
     ///   - value: The formula result value
     ///   - key: The field property to update (e.g., "value", "hidden", etc.)
     private func updateFieldWithFormulaResult(identifier: String, value: FormulaValue, key: String = "value", isDefaultFallback: Bool = false) {
@@ -2006,12 +2027,14 @@ class JoyfillDocContext: EvaluationContext {
             }
             // A document formula on a table populates its rows from the result by merging (not replacing).
             if field.fieldType == .table {
-                // Never wipe a formula-managed table on a failed/defaulted eval or a failure-collapsed MAP.
-                if isDefaultFallback || tableMapResultCollapsedByFailure(field: field, result: value) {
+                // A failed/defaulted eval must never wipe a formula-managed table.
+                if isDefaultFallback {
                     Log("🧮 Table '\(identifier)' formula skipped: failed/empty result would not merge", type: .debug)
                     return
                 }
-                guard let mergedTableValue = mergeFormulaResultIntoTableRows(value, field: field) else { return }
+                // On a MAP failure, preserve the rows (and manual cells) a dropped item would otherwise delete.
+                let droppedRows = tableFormulaDroppedRows(field: field, result: value)
+                guard let mergedTableValue = mergeFormulaResultIntoTableRows(value, field: field, preserveDroppedRows: droppedRows) else { return }
                 docProvider.updateValue(for: identifier, value: mergedTableValue)
                 return
             }
@@ -2030,7 +2053,7 @@ class JoyfillDocContext: EvaluationContext {
     /// Merges a formula's row-object array into the table's rows. Each row's id is derived deterministically
     /// as `<fieldId>_<key>` (key = `_key`, else the row's `_id`, else positional `rowN`), matching Kotlin, so a
     /// recompute reuses the stored row and keeps its unmapped cells; returns nil to skip a malformed result.
-    private func mergeFormulaResultIntoTableRows(_ result: FormulaValue, field: JoyDocField) -> ValueUnion? {
+    private func mergeFormulaResultIntoTableRows(_ result: FormulaValue, field: JoyDocField, preserveDroppedRows: Bool = false) -> ValueUnion? {
         guard case .array(let formulaRows) = result else {
             Log("⚠️ Table formula result for \(field.id ?? "?") is not an array of rows; skipping write", type: .warning)
             return nil
@@ -2101,6 +2124,14 @@ class JoyfillDocContext: EvaluationContext {
             mergedRow.id = rowID
             mergedRow.deleted = false
             mergedRows.append(mergedRow)
+        }
+        if preserveDroppedRows {
+            // A MAP item failed, so keep every stored row the result dropped (with its manual cells) rather than
+            // delete it; a genuine removal never reaches here because its result count is not short of the source.
+            let mergedIDs = Set(mergedRows.compactMap { $0.id })
+            for row in existingRows where !mergedIDs.contains(row.id ?? "") {
+                mergedRows.append(row)
+            }
         }
         Log("🧮 Table '\(field.id ?? "?")' formula merge: \(mergedRows.count) row(s) from \(formulaRows.count) formula row(s)", type: .debug)
         return .valueElementArray(mergedRows)
