@@ -37,9 +37,14 @@ public protocol DocumentEditorDelegate: AnyObject {
     func moveRow(for change: Change)
     func decoratorsDidChange()
     func cellVisibilityDidChange(columnIDs: Set<String>)
+    func reloadFromModel()
 }
 
 public extension DocumentEditorDelegate {
+    /// Default no-op so external conformers don't break. TableViewModel provides the real
+    /// implementation, reloading its rows after a document formula replaces the whole table value.
+    func reloadFromModel() {}
+
     /// Default no-op so external conformers don't break when the SDK adds
     /// decorator-cache refresh hooks. Internal view models (TableViewModel,
     /// CollectionViewModel) provide real implementations.
@@ -461,6 +466,7 @@ public class DocumentEditor: ObservableObject {
                 valueDelegate.applyRowEditChanges(change: change)
                 self.refreshField(fieldId: fieldID)
                 self.refreshDependent(for: fieldID)
+                self.refreshFormulaDependents(for: fieldID)
             }
         default:
             break
@@ -491,6 +497,7 @@ public class DocumentEditor: ObservableObject {
                 valueDelegate.insertRow(for: change)
                 refreshField(fieldId: fieldID)
                 refreshDependent(for: fieldID)
+                refreshFormulaDependents(for: fieldID)
             }
         default:
             break
@@ -538,6 +545,7 @@ public class DocumentEditor: ObservableObject {
                 valueDelegate.deleteRow(for: change)
                 refreshField(fieldId: fieldID)
                 refreshDependent(for: fieldID)
+                refreshFormulaDependents(for: fieldID)
             }
         default:
             break
@@ -556,6 +564,7 @@ public class DocumentEditor: ObservableObject {
                 valueDelegate.moveRow(for: change)
                 refreshField(fieldId: fieldID)
                 refreshDependent(for: fieldID)
+                refreshFormulaDependents(for: fieldID)
             }
         default:
             break
@@ -952,6 +961,13 @@ extension DocumentEditor {
                 valueDelegate(for: tableFieldID, fieldType: fieldType)?.cellVisibilityDidChange(columnIDs: columnIDs)
             }
         }
+    }
+
+    /// Re-evaluates document formulas that read this field after one of its rows/cells changes, so a
+    /// table populated from a source collection updates on row edits (whole-value changes already do).
+    func refreshFormulaDependents(for fieldID: String) {
+        guard let identifier = fieldMap[fieldID]?.id else { return }
+        joyDocContext?.updateDependentFormulas(forFieldIdentifier: identifier)
     }
     
     func getFieldModel(fieldPosition: FieldPosition, fieldIdentifier: FieldIdentifier) -> FieldListModelType {

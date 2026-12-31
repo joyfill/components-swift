@@ -65,6 +65,15 @@ extension DocumentEditor: JoyDocProvider {
             if let v = chartData.yMin   { field.yMin   = v }
             if let v = chartData.yMax   { field.yMax   = v }
         }
+        // Sync rowOrder from the result so the table renders in the formula's output order.
+        // A cleared table has no rows, so drop the stale order instead of keeping it (the grid rebuilds from it).
+        if value != nil, field.fieldType == .table {
+            if let elements = field.value?.valueElements {
+                field.rowOrder = elements.compactMap { $0.id }
+            } else if field.value?.isEmpty ?? false {
+                field.rowOrder = []
+            }
+        }
         fieldMap[fieldID] = field
         // A whole-value replacement invalidates every row's result.
         if value != nil, field.fieldType == .table || field.fieldType == .collection {
@@ -72,7 +81,15 @@ extension DocumentEditor: JoyDocProvider {
         }
         refreshField(fieldId: fieldID)
         refreshDependent(for: fieldID)
-        
+        // refreshField rebuilds the model but not the live view model, so push the new rows to the grid.
+        if value != nil, field.fieldType == .table || field.fieldType == .collection {
+            // Initialize cell-visibility for the formula's new rows so a cellsHidden column doesn't leak onto them.
+            if field.fieldType == .table {
+                conditionalLogicHandler.buildCellLogicForTableField(field: field, fieldID: fieldID)
+            }
+            delegateMap[fieldID]?.value?.reloadFromModel()
+        }
+
         if shouldCallOnChange {
             handleFieldsOnChange(fieldIdentifier: getFieldIdentifier(for: fieldID), currentField: field)
         }

@@ -690,6 +690,11 @@ class JoyfillDocContext: EvaluationContext {
         
         // Extract ValueElement array directly and convert each element properly with children support
         guard let valueElementArray = resolvedValueUnion.valueElements else {
+            // A collection whose rows were all deleted decodes as an empty array (not a valueElementArray);
+            // treat it as an empty collection so dependent formulas clear, rather than failing as invalid.
+            if resolvedValueUnion.isEmpty {
+                return .success(.array([]))
+            }
             return .failure(.invalidReference("Field '\(field.id ?? "unknown")' is not a valid collection"))
         }
         
@@ -885,6 +890,11 @@ class JoyfillDocContext: EvaluationContext {
     private func convertCollectionElementToFormulaValue(_ element: ValueElement, field: JoyDocField) -> FormulaValue {
         var dict: [String: FormulaValue] = [:]
         
+        // Expose the row's own id so a document formula can use it as a stable row key (e.g. `s._id`).
+        if let rowID = element.id {
+            dict["_id"] = .string(rowID)
+        }
+
         // Add all cell values with dropdown/multiselect resolution
         if let cells = element.cells {
             for (key, value) in cells {
@@ -898,9 +908,13 @@ class JoyfillDocContext: EvaluationContext {
         if let childrens = element.childrens, !childrens.isEmpty {
             for (schemaId, children) in childrens {
                 if let childElements = children.valueToValueElements {
-                    let childArray = childElements.map { childElement -> FormulaValue in
-                        return convertCollectionElementToFormulaValue(childElement, field: field)
-                    }
+                    // Drop deleted child rows at every level, the way the root rows are filtered upstream,
+                    // so a deleted child never flattens into a dependent formula's output.
+                    let childArray = childElements
+                        .filter { $0.deleted != true }
+                        .map { childElement -> FormulaValue in
+                            return convertCollectionElementToFormulaValue(childElement, field: field)
+                        }
                     childrenDict[schemaId] = .array(childArray)
                 } else {
                     childrenDict[schemaId] = .array([])
@@ -1611,7 +1625,7 @@ class JoyfillDocContext: EvaluationContext {
                         // Get field to determine appropriate default value
                         if let field = docProvider?.field(fieldID: fieldId) {
                             let defaultValue = getDefaultFormulaValue(for: field.fieldType)
-                            updateFieldWithFormulaResult(identifier: fieldId, value: defaultValue, key: formulaInfo.key)
+                            updateFieldWithFormulaResult(identifier: fieldId, value: defaultValue, key: formulaInfo.key, isDefaultFallback: true)
                             // Clear the cached value
                             formulaCache[fieldId] = defaultValue
                             updatedCount += 1
@@ -1624,7 +1638,7 @@ class JoyfillDocContext: EvaluationContext {
                     // Get field to determine appropriate default value
                     if let field = docProvider?.field(fieldID: fieldId) {
                         let defaultValue = getDefaultFormulaValue(for: field.fieldType)
-                        updateFieldWithFormulaResult(identifier: fieldId, value: defaultValue, key: formulaInfo.key)
+                        updateFieldWithFormulaResult(identifier: fieldId, value: defaultValue, key: formulaInfo.key, isDefaultFallback: true)
                         // Clear the cached value
                         formulaCache[fieldId] = defaultValue
                         updatedCount += 1
@@ -1687,7 +1701,7 @@ class JoyfillDocContext: EvaluationContext {
                         // Get field to determine appropriate default value
                         if let field = docProvider?.field(fieldID: fieldId) {
                             let defaultValue = getDefaultFormulaValue(for: field.fieldType)
-                            updateFieldWithFormulaResult(identifier: fieldId, value: defaultValue, key: formulaInfo.key)
+                            updateFieldWithFormulaResult(identifier: fieldId, value: defaultValue, key: formulaInfo.key, isDefaultFallback: true)
                             // Clear the cached value
                             formulaCache[fieldId] = defaultValue
                             updatedCount += 1
@@ -1700,7 +1714,7 @@ class JoyfillDocContext: EvaluationContext {
                     // Get field to determine appropriate default value
                     if let field = docProvider?.field(fieldID: fieldId) {
                         let defaultValue = getDefaultFormulaValue(for: field.fieldType)
-                        updateFieldWithFormulaResult(identifier: fieldId, value: defaultValue, key: formulaInfo.key)
+                        updateFieldWithFormulaResult(identifier: fieldId, value: defaultValue, key: formulaInfo.key, isDefaultFallback: true)
                         // Clear the cached value
                         formulaCache[fieldId] = defaultValue
                         updatedCount += 1
@@ -1791,7 +1805,7 @@ class JoyfillDocContext: EvaluationContext {
                     
                     // Get field to determine appropriate default value
                     let defaultValue = getDefaultFormulaValue(for: field.fieldType)
-                    updateFieldWithFormulaResult(identifier: identifier, value: defaultValue, key: formulaInfo.key)
+                    updateFieldWithFormulaResult(identifier: identifier, value: defaultValue, key: formulaInfo.key, isDefaultFallback: true)
                     formulaCache[identifier] = defaultValue
                     continue
                 }
@@ -1817,7 +1831,7 @@ class JoyfillDocContext: EvaluationContext {
 
                         // Get field to determine appropriate default value
                         let defaultValue = getDefaultFormulaValue(for: field.fieldType)
-                        updateFieldWithFormulaResult(identifier: identifier, value: defaultValue, key: formulaInfo.key)
+                        updateFieldWithFormulaResult(identifier: identifier, value: defaultValue, key: formulaInfo.key, isDefaultFallback: true)
                         // Clear the cached value
                         formulaCache[identifier] = defaultValue
                     }
@@ -1828,7 +1842,7 @@ class JoyfillDocContext: EvaluationContext {
                     
                     // Get field to determine appropriate default value
                     let defaultValue = getDefaultFormulaValue(for: field.fieldType)
-                    updateFieldWithFormulaResult(identifier: identifier, value: defaultValue, key: formulaInfo.key)
+                    updateFieldWithFormulaResult(identifier: identifier, value: defaultValue, key: formulaInfo.key, isDefaultFallback: true)
                     // Clear the cached value
                     formulaCache[identifier] = defaultValue
                 }
@@ -1947,12 +1961,46 @@ class JoyfillDocContext: EvaluationContext {
         }
     }
     
+    /// True when the field's table formula produced fewer rows than its source holds, i.e. a MAP item was
+    /// dropped by a failure (not an intentional removal, which never reaches this path). MAP is 1:1, so a
+    /// shorter result means failures; FLATMAP(MAP(...)) compares against the total inner-source rows. Only the
+    /// feature's own shapes are recognised — anything else returns false (no preserve), matching prior behaviour.
+    private func tableFormulaDroppedRows(field: JoyDocField, result value: FormulaValue) -> Bool {
+        guard case .array(let resultRows) = value,
+              let formulaInfo = getFormulaForField(field),
+              case .success(let ast) = parser.parse(formula: formulaInfo.formulaString),
+              case .functionCall(let name, let arguments) = ast,
+              let sourceNode = arguments.first else { return false }
+
+        if name.uppercased() == "MAP" {
+            guard case .success(.array(let source)) = evaluator.evaluate(node: sourceNode, context: self) else { return false }
+            return resultRows.count < source.count
+        }
+
+        // FLATMAP(source, (s) -> MAP(s.<nested>, ...)): expected rows = sum of each outer item's inner source.
+        if name.uppercased() == "FLATMAP", arguments.count >= 2,
+           case .lambda(let params, let body) = arguments[1], let outerParam = params.first,
+           case .functionCall(let innerName, let innerArgs) = body, innerName.uppercased() == "MAP",
+           let innerSourceNode = innerArgs.first,
+           case .success(.array(let outer)) = evaluator.evaluate(node: sourceNode, context: self) {
+            var expected = 0
+            for item in outer {
+                let itemContext = contextByAdding(variable: outerParam, value: item)
+                if case .success(.array(let innerSource)) = evaluator.evaluate(node: innerSourceNode, context: itemContext) {
+                    expected += innerSource.count
+                }
+            }
+            return resultRows.count < expected
+        }
+        return false
+    }
+
     /// Updates a field's value based on a formula evaluation result
     /// - Parameters:
     ///   - identifier: The field identifier
     ///   - value: The formula result value
     ///   - key: The field property to update (e.g., "value", "hidden", etc.)
-    private func updateFieldWithFormulaResult(identifier: String, value: FormulaValue, key: String = "value") {
+    private func updateFieldWithFormulaResult(identifier: String, value: FormulaValue, key: String = "value", isDefaultFallback: Bool = false) {
         Log("🔧 updateFieldWithFormulaResult called for \(identifier) with value: \(value) and key: \(key)", type: .debug)
         
         // Get the field to determine its type for proper conversion
@@ -1972,6 +2020,24 @@ class JoyfillDocContext: EvaluationContext {
         // Note: Currently this only handles the "value" property
         // In the future, this would need to be extended to handle other properties like "hidden", "valid", etc.
         if key == "value" {
+            // Writing into a collection (nested rows/schemas) isn't supported; it stays read-only for formulas.
+            if field.fieldType == .collection {
+                Log("⚠️ Field type 'collection' does not support formula write operations", type: .warning)
+                return
+            }
+            // A document formula on a table populates its rows from the result by merging (not replacing).
+            if field.fieldType == .table {
+                // A failed/defaulted eval must never wipe a formula-managed table.
+                if isDefaultFallback {
+                    Log("🧮 Table '\(identifier)' formula skipped: failed/empty result would not merge", type: .debug)
+                    return
+                }
+                // On a MAP failure, preserve the rows (and manual cells) a dropped item would otherwise delete.
+                let droppedRows = tableFormulaDroppedRows(field: field, result: value)
+                guard let mergedTableValue = mergeFormulaResultIntoTableRows(value, field: field, preserveDroppedRows: droppedRows) else { return }
+                docProvider.updateValue(for: identifier, value: mergedTableValue)
+                return
+            }
             // Number only: dropdown and multiSelect writes convert text to option ids, so equal text still needs the write.
             if field.fieldType == .number, isSameValue(field.value, valueUnion) { return }
             Log("🔧 Calling docProvider.updateValue for \(identifier)", type: .debug)
@@ -1984,6 +2050,118 @@ class JoyfillDocContext: EvaluationContext {
         }
     }
     
+    /// Merges a formula's row-object array into the table's rows. Each row's id is derived deterministically
+    /// as `<fieldId>_<key>` (key = `_key`, else the row's `_id`, else positional `rowN`), matching Kotlin, so a
+    /// recompute reuses the stored row and keeps its unmapped cells; returns nil to skip a malformed result.
+    private func mergeFormulaResultIntoTableRows(_ result: FormulaValue, field: JoyDocField, preserveDroppedRows: Bool = false) -> ValueUnion? {
+        guard case .array(let formulaRows) = result else {
+            Log("⚠️ Table formula result for \(field.id ?? "?") is not an array of rows; skipping write", type: .warning)
+            return nil
+        }
+        let containsRowObject = formulaRows.contains { if case .dictionary = $0 { return true } else { return false } }
+        if !formulaRows.isEmpty && !containsRowObject {
+            Log("⚠️ Table formula result for \(field.id ?? "?") has no row objects; skipping write", type: .warning)
+            return nil
+        }
+
+        let columns = field.tableColumns ?? []
+        func columnMatching(key: String) -> FieldTableColumn? {
+            columns.first(where: { $0.id == key })
+                ?? columns.first(where: { $0.identifier == key })
+                ?? columns.first(where: { $0.title == key })
+        }
+        // Encodes a row key to match Kotlin: percent-encode `% / : . ~`; nil for an empty or non-scalar key.
+        func encodedKey(from value: FormulaValue?) -> String? {
+            let raw: String
+            switch value {
+            case .string(let text): raw = text
+            case .number(let number): raw = String(number)
+            default: return nil
+            }
+            guard !raw.isEmpty else { return nil }
+            // Encode `%` first so an existing percent sign isn't confused with the escapes added below.
+            return raw
+                .replacingOccurrences(of: "%", with: "%25")
+                .replacingOccurrences(of: "/", with: "%2F")
+                .replacingOccurrences(of: ":", with: "%3A")
+                .replacingOccurrences(of: ".", with: "%2E")
+                .replacingOccurrences(of: "~", with: "%7E")
+        }
+
+        let fieldPrefix = field.id ?? ""
+        let existingRows = (field.value?.valueElements ?? []).filter { $0.deleted != true }
+        var existingRowsByID: [String: ValueElement] = [:]
+        for row in existingRows { if let id = row.id { existingRowsByID[id] = row } }
+
+        var mergedRows: [ValueElement] = []
+        var scopedIDUseCount: [String: Int] = [:]
+        for (index, formulaRow) in formulaRows.enumerated() {
+            guard case .dictionary(let rowObject) = formulaRow else {
+                Log("⚠️ Table formula row \(index) for \(field.id ?? "?") is not an object; skipping row", type: .warning)
+                continue
+            }
+            // Row id = <fieldId>_<value>: `_id`, else `_key` when `_id` is blank, else generated positional `~N`.
+            let keyValue = encodedKey(from: rowObject["_id"]) ?? encodedKey(from: rowObject["_key"]) ?? "~\(index + 1)"
+            let baseID = "\(fieldPrefix)_\(keyValue)"
+            // A repeated key gets a `~2`, `~3`… suffix so duplicate rows keep distinct identities.
+            let priorUses = scopedIDUseCount[baseID, default: 0]
+            scopedIDUseCount[baseID] = priorUses + 1
+            let rowID = priorUses == 0 ? baseID : "\(baseID)~\(priorUses + 1)"
+
+            // Reuse the stored row (and its manual cells) when the computed id already exists; else start fresh.
+            var mergedRow = existingRowsByID[rowID] ?? ValueElement(dictionary: ["_id": rowID])
+
+            var cells = mergedRow.cells ?? [:]
+            for (columnKey, rawCellValue) in rowObject {
+                if columnKey == "_id" || columnKey == "_key" || columnKey == "children" { continue }
+                guard let matchedColumn = columnMatching(key: columnKey), let columnID = matchedColumn.id else {
+                    Log("⚠️ Table formula column '\(columnKey)' not found on \(field.id ?? "?"); dropping", type: .warning)
+                    continue
+                }
+                cells[columnID] = tableCellValue(from: rawCellValue, for: matchedColumn)
+            }
+            mergedRow.cells = cells
+            mergedRow.id = rowID
+            mergedRow.deleted = false
+            mergedRows.append(mergedRow)
+        }
+        if preserveDroppedRows {
+            // A MAP item failed, so keep every stored row the result dropped (with its manual cells) rather than
+            // delete it; a genuine removal never reaches here because its result count is not short of the source.
+            let mergedIDs = Set(mergedRows.compactMap { $0.id })
+            for row in existingRows where !mergedIDs.contains(row.id ?? "") {
+                mergedRows.append(row)
+            }
+        }
+        Log("🧮 Table '\(field.id ?? "?")' formula merge: \(mergedRows.count) row(s) from \(formulaRows.count) formula row(s)", type: .debug)
+        return .valueElementArray(mergedRows)
+    }
+
+    /// Converts one formula value into a table cell value for the given column, mapping dropdown and
+    /// multiSelect display text back to option ids the way a manual edit would store them.
+    private func tableCellValue(from value: FormulaValue, for column: FieldTableColumn) -> ValueUnion {
+        switch column.type {
+        case .dropdown:
+            if case .string(let text) = value,
+               let optionID = column.options?.first(where: { $0.value == text })?.id {
+                return .string(optionID)
+            }
+        case .multiSelect:
+            if case .array(let items) = value {
+                let optionIDs = items.compactMap { item -> String? in
+                    if case .string(let text) = item {
+                        return column.options?.first(where: { $0.value == text })?.id
+                    }
+                    return nil
+                }
+                if !optionIDs.isEmpty { return .array(optionIDs) }
+            }
+        default:
+            break
+        }
+        return convertFormulaValueToValueUnion(value)
+    }
+
     /// True when writing `new` would not change the stored value; ValueUnion's `==` ignores `.int`, so numbers are compared here.
     /// An int/double mismatch counts as different so the write still normalizes the stored type.
     private func isSameValue(_ current: ValueUnion?, _ new: ValueUnion) -> Bool {
@@ -2348,7 +2526,9 @@ private class TemporaryVariableContext: EvaluationContext {
                 if let nextValue = dict[component] {
                     currentValue = nextValue
                 } else {
-                    return .failure(.invalidReference("Property '\(component)' not found on temporary variable '\(objectName)' at path: \(path.joined(separator: "."))"))
+                    // Missing property → null (like the array branch and JS/Kotlin): collection reads omit
+                    // keys for empty cells, so a blank cell maps to null instead of being dropped by map().
+                    return .success(.null)
                 }
             case .array(let array):
                 // Check if component is a numeric index
