@@ -83,6 +83,10 @@ extension DocumentEditor: JoyDocProvider {
         refreshDependent(for: fieldID)
         // refreshField rebuilds the model but not the live view model, so push the new rows to the grid.
         if value != nil, field.fieldType == .table || field.fieldType == .collection {
+            // Initialize cell-visibility for the formula's new rows so a cellsHidden column doesn't leak onto them.
+            if field.fieldType == .table {
+                conditionalLogicHandler.buildCellLogicForTableField(field: field, fieldID: fieldID)
+            }
             delegateMap[fieldID]?.value?.reloadFromModel()
         }
 

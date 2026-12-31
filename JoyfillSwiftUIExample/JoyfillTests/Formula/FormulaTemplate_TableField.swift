@@ -201,9 +201,11 @@ class TestFormulaTemplate_TableField: XCTestCase {
 
     /// Builds a document with one destination table (cols col_a/col_b) carrying a document formula
     /// on its `value`, seeded with `destRows`.
-    private func buildPopulatedTableDoc(expression: String, destRows: [ValueElement]) -> JoyDoc {
+    private func buildPopulatedTableDoc(expression: String, destRows: [ValueElement], hiddenColumns: Set<String> = []) -> JoyDoc {
         let columns = [colA, colB].map { id -> FieldTableColumn in
-            FieldTableColumn(dictionary: ["_id": id, "type": "text", "title": id, "width": 0, "identifier": "field_column_\(id)"])
+            var dict: [String: Any] = ["_id": id, "type": "text", "title": id, "width": 0, "identifier": "field_column_\(id)"]
+            if hiddenColumns.contains(id) { dict["cellsHidden"] = true }
+            return FieldTableColumn(dictionary: dict)
         }
         var field = JoyDocField()
         field.type = "table"
@@ -291,6 +293,22 @@ class TestFormulaTemplate_TableField: XCTestCase {
         // either way it must hold zero rows, not the two it started with.
         let rowCount = editor.field(fieldID: guardTableID)?.value?.valueElements?.count ?? 0
         XCTAssertEqual(rowCount, 0, "A successful empty result clears the formula-managed table")
+    }
+
+    /// A row created by the formula must respect a column's static `cellsHidden`, exactly like a seeded row.
+    /// Without initializing the merged rows' cell logic, `shouldShowCell` defaults to visible and leaks the hidden cell.
+    func testFormulaCreatedRowRespectsCellsHidden() throws {
+        let doc = buildPopulatedTableDoc(expression: "[{col_a: \"X1\", col_b: \"Y1\"}]", destRows: [], hiddenColumns: [colA])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 1, "Formula should create one row")
+        let rowID = try XCTUnwrap(rows.first?.id)
+
+        XCTAssertFalse(editor.shouldShowCell(columnID: colA, fieldID: guardTableID, rowID: rowID),
+                       "A formula-created row must hide a cellsHidden column, like a seeded row")
+        XCTAssertTrue(editor.shouldShowCell(columnID: colB, fieldID: guardTableID, rowID: rowID),
+                      "A non-hidden column stays visible on the formula-created row")
     }
 
     // MARK: - Live update when the source rows change
