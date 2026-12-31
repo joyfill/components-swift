@@ -690,6 +690,11 @@ class JoyfillDocContext: EvaluationContext {
         
         // Extract ValueElement array directly and convert each element properly with children support
         guard let valueElementArray = resolvedValueUnion.valueElements else {
+            // A collection whose rows were all deleted decodes as an empty array (not a valueElementArray);
+            // treat it as an empty collection so dependent formulas clear, rather than failing as invalid.
+            if resolvedValueUnion.isEmpty {
+                return .success(.array([]))
+            }
             return .failure(.invalidReference("Field '\(field.id ?? "unknown")' is not a valid collection"))
         }
         

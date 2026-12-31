@@ -794,6 +794,35 @@ class TestFormulaTemplate_TableField: XCTestCase {
         XCTAssertEqual(dst.last?.cells?[srcName]?.text, "C")
     }
 
+    // MARK: - Empty source / empty result (reviewer #1, #2)
+
+    /// Regression (#1): deleting EVERY source collection row through the collection UI's own path
+    /// (`deleteNestedRows` with the root schema) must clear the mapped destination table, not leave the
+    /// previous rows behind — an emptied collection must resolve as empty, not as "not a valid collection".
+    func testDeletingAllCollectionRowsClearsMappedTable() throws {
+        let editor = DocumentEditor(document: filledCollectionDoc(), config: DocumentEditorConfig(validateSchema: false))
+        XCTAssertEqual(editor.field(fieldID: dstTableID)?.value?.valueElements?.count, 2)
+
+        // Root-row deletion as CollectionViewModel issues it: parentRowId "", nestedKey == rootSchemaKey.
+        _ = editor.deleteNestedRows(rowIDs: ["r1", "r2"], fieldIdentifier: collFieldIdentifier(),
+                                    rootSchemaKey: "srcRoot", nestedKey: "srcRoot", parentRowId: "")
+
+        let count = editor.field(fieldID: dstTableID)?.value?.valueElements?.count ?? 0
+        XCTAssertEqual(count, 0, "Emptying the source collection must clear the mapped table")
+    }
+
+    /// Regression (#2): a successful empty result must clear the table's rowOrder, not keep the stale order
+    /// (which the grid would otherwise rebuild rows from).
+    func testEmptyFormulaResultClearsRowOrder() throws {
+        let seeded = ValueElement(dictionary: ["_id": "\(guardTableID)_B", "cells": [colA: "b"]])
+        let doc = buildPopulatedTableDoc(expression: "[]", destRows: [seeded])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let field = try XCTUnwrap(editor.field(fieldID: guardTableID))
+        XCTAssertEqual(field.value?.valueElements?.count ?? 0, 0, "The table must hold zero rows")
+        XCTAssertTrue(field.rowOrder?.isEmpty ?? true, "A cleared table must not keep a stale rowOrder")
+    }
+
     // MARK: - Guard: collection destinations stay read-only
 
     /// A document formula targeting a collection field's value is ignored; the collection is not written.

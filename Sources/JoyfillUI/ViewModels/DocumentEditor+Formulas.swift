@@ -66,8 +66,13 @@ extension DocumentEditor: JoyDocProvider {
             if let v = chartData.yMax   { field.yMax   = v }
         }
         // Sync rowOrder from the result so the table renders in the formula's output order.
+        // A cleared table has no rows, so drop the stale order instead of keeping it (the grid rebuilds from it).
         if value != nil, field.fieldType == .table {
-            field.rowOrder = field.value?.valueElements?.compactMap { $0.id } ?? field.rowOrder
+            if let elements = field.value?.valueElements {
+                field.rowOrder = elements.compactMap { $0.id }
+            } else if field.value?.isEmpty ?? false {
+                field.rowOrder = []
+            }
         }
         fieldMap[fieldID] = field
         // A whole-value replacement invalidates every row's result.
