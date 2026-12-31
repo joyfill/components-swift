@@ -723,6 +723,15 @@ class TestFormulaTemplate_TableField: XCTestCase {
         XCTAssertEqual(dst.map { $0.cells?[riserCol]?.text }, ["R1", "R1", "R2"], "Each leaf carries its parent system's value")
     }
 
+    /// Regression (#3): a child row marked `deleted: true` must NOT flatten into the report. The root rows
+    /// are filtered upstream, but the child conversion must drop deleted children at every level too.
+    func testDeletedChildRowDoesNotFlattenIntoTable() throws {
+        let editor = DocumentEditor(document: buildNestedCollectionDoc(deletedAssetIDs: ["a2"]), config: DocumentEditorConfig(validateSchema: false))
+
+        let dst = try XCTUnwrap(editor.field(fieldID: dstTableID)?.value?.valueElements)
+        XCTAssertEqual(dst.map { $0.cells?[assetNameCol]?.text }, ["Pump", "Gauge"], "A deleted child (Valve) must not appear in the flattened report")
+    }
+
     // MARK: - Live update: table source operations
 
     /// Adding a source table row flows into the mapped destination table.
@@ -898,7 +907,13 @@ class TestFormulaTemplate_TableField: XCTestCase {
 
     /// A two-level collection (systems → assets) whose destination table flattens every asset,
     /// carrying its parent system's `riser`, via `flatMap(systems, (s) -> map(s.children.assets, ...))`.
-    private func buildNestedCollectionDoc() -> JoyDoc {
+    /// Assets whose id is in `deletedAssetIDs` are marked `deleted: true`.
+    private func buildNestedCollectionDoc(deletedAssetIDs: Set<String> = []) -> JoyDoc {
+        func asset(_ id: String, _ name: String) -> [String: Any] {
+            var dict: [String: Any] = ["_id": id, "cells": [assetNameCol: name]]
+            if deletedAssetIDs.contains(id) { dict["deleted"] = true }
+            return dict
+        }
         let rootSchema: [String: Any] = ["title": "Systems", "root": true, "children": [assetsSchemaKey],
                                          "tableColumns": [["_id": riserCol, "type": "text", "title": riserCol]]]
         let assetSchema: [String: Any] = ["title": "Assets", "root": false, "children": [String](),
@@ -914,12 +929,12 @@ class TestFormulaTemplate_TableField: XCTestCase {
         source.value = .valueElementArray([
             ValueElement(dictionary: ["_id": "s1", "cells": [riserCol: "R1"],
                                       "children": [assetsSchemaKey: ["value": [
-                                        ["_id": "a1", "cells": [assetNameCol: "Pump"]],
-                                        ["_id": "a2", "cells": [assetNameCol: "Valve"]]
+                                        asset("a1", "Pump"),
+                                        asset("a2", "Valve")
                                       ]]]]),
             ValueElement(dictionary: ["_id": "s2", "cells": [riserCol: "R2"],
                                       "children": [assetsSchemaKey: ["value": [
-                                        ["_id": "a3", "cells": [assetNameCol: "Gauge"]]
+                                        asset("a3", "Gauge")
                                       ]]]])
         ])
 

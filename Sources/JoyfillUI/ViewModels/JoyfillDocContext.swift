@@ -908,9 +908,13 @@ class JoyfillDocContext: EvaluationContext {
         if let childrens = element.childrens, !childrens.isEmpty {
             for (schemaId, children) in childrens {
                 if let childElements = children.valueToValueElements {
-                    let childArray = childElements.map { childElement -> FormulaValue in
-                        return convertCollectionElementToFormulaValue(childElement, field: field)
-                    }
+                    // Drop deleted child rows at every level, the way the root rows are filtered upstream,
+                    // so a deleted child never flattens into a dependent formula's output.
+                    let childArray = childElements
+                        .filter { $0.deleted != true }
+                        .map { childElement -> FormulaValue in
+                            return convertCollectionElementToFormulaValue(childElement, field: field)
+                        }
                     childrenDict[schemaId] = .array(childArray)
                 } else {
                     childrenDict[schemaId] = .array([])
