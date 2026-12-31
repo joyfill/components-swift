@@ -242,24 +242,28 @@ class TestFormulaTemplate_TableField: XCTestCase {
         XCTAssertEqual(rows.last?.cells?[colB]?.text, "Y2")
     }
 
-    /// A same-key row keeps its id and unmapped cells; only mapped cells update.
+    /// A same-key row keeps its id and unmapped cells; only mapped cells update. The stored row carries the
+    /// scoped id `<fieldId>_keep1` the formula engine previously wrote, so the recompute reuses it.
     func testFormulaMergeRetainsUnmappedCellsAndReusesRowId() throws {
-        let seeded = ValueElement(dictionary: ["_id": "keep1", "cells": [colA: "old", colB: "manual"]])
+        let keptID = "\(guardTableID)_keep1"
+        let seeded = ValueElement(dictionary: ["_id": keptID, "cells": [colA: "old", colB: "manual"]])
         let doc = buildPopulatedTableDoc(expression: "[{_key: \"keep1\", col_a: \"new\"}]", destRows: [seeded])
         let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
 
         let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
         XCTAssertEqual(rows.count, 1)
-        XCTAssertEqual(rows.first?.id, "keep1", "Existing row id must be reused, not regenerated")
+        XCTAssertEqual(rows.first?.id, keptID, "Existing row id must be reused, not regenerated")
         XCTAssertEqual(rows.first?.cells?[colA]?.text, "new", "Mapped cell updates")
         XCTAssertEqual(rows.first?.cells?[colB]?.text, "manual", "Unmapped cell is retained")
     }
 
     /// A gone key is removed, a new key is added, and order follows the formula output.
     func testFormulaAddsRemovesAndOrdersRows() throws {
+        let idA = "\(guardTableID)_a"
+        let idB = "\(guardTableID)_b"
         let seeded = [
-            ValueElement(dictionary: ["_id": "a", "cells": [colA: "A"]]),
-            ValueElement(dictionary: ["_id": "b", "cells": [colA: "B"]])
+            ValueElement(dictionary: ["_id": idA, "cells": [colA: "A"]]),
+            ValueElement(dictionary: ["_id": idB, "cells": [colA: "B"]])
         ]
         // Keep b (updated), drop a, append a new keyless row.
         let doc = buildPopulatedTableDoc(expression: "[{_key: \"b\", col_a: \"B2\"}, {col_a: \"C\"}]", destRows: seeded)
@@ -267,11 +271,11 @@ class TestFormulaTemplate_TableField: XCTestCase {
 
         let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
         XCTAssertEqual(rows.count, 2)
-        XCTAssertEqual(rows.first?.id, "b", "Retained row keeps its id and leads, per output order")
+        XCTAssertEqual(rows.first?.id, idB, "Retained row keeps its id and leads, per output order")
         XCTAssertEqual(rows.first?.cells?[colA]?.text, "B2")
-        XCTAssertNil(rows.first(where: { $0.id == "a" }), "Row with a gone key must be removed")
+        XCTAssertNil(rows.first(where: { $0.id == idA }), "Row with a gone key must be removed")
         XCTAssertEqual(rows.last?.cells?[colA]?.text, "C", "New row appended in output order")
-        XCTAssertNotEqual(rows.last?.id, "b", "New row must not collide with the reused id")
+        XCTAssertEqual(rows.last?.id, "\(guardTableID)_row2", "New keyless row gets its positional id, not the reused one")
     }
 
     /// A successful empty-array result clears a formula-managed table (e.g. AES page 3 with ≤3 deficiencies).
@@ -475,32 +479,37 @@ class TestFormulaTemplate_TableField: XCTestCase {
 
     // MARK: - Merge engine: row identity
 
-    /// An output row's explicit `_id` reuses the matching existing row (not just `_key`).
+    /// An output row's explicit `_id` is scoped to `<fieldId>_<id>` and reuses the matching stored row.
     func testFormulaReusesRowIdByExplicitId() throws {
-        let seeded = ValueElement(dictionary: ["_id": "keep1", "cells": [colA: "old", colB: "manual"]])
+        let keptID = "\(guardTableID)_keep1"
+        let seeded = ValueElement(dictionary: ["_id": keptID, "cells": [colA: "old", colB: "manual"]])
         let doc = buildPopulatedTableDoc(expression: "[{_id: \"keep1\", col_a: \"new\"}]", destRows: [seeded])
         let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
 
         let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
         XCTAssertEqual(rows.count, 1)
-        XCTAssertEqual(rows.first?.id, "keep1", "An explicit _id must reuse the existing row")
+        XCTAssertEqual(rows.first?.id, keptID, "An explicit _id scopes to <fieldId>_<id> and reuses the stored row")
         XCTAssertEqual(rows.first?.cells?[colA]?.text, "new")
         XCTAssertEqual(rows.first?.cells?[colB]?.text, "manual", "Unmapped cell is retained")
     }
 
-    /// Output rows without `_id`/`_key` reuse the existing row at the same position, so ids stay stable.
+    /// Keyless output rows get a stable positional id (`<fieldId>_rowN`); a stored row written under that id
+    /// is reused across recomputes, so its manual cells persist.
     func testFormulaReusesRowIdByPosition() throws {
+        let id1 = "\(guardTableID)_row1"
+        let id2 = "\(guardTableID)_row2"
         let seeded = [
-            ValueElement(dictionary: ["_id": "a", "cells": [colA: "A"]]),
-            ValueElement(dictionary: ["_id": "b", "cells": [colA: "B"]])
+            ValueElement(dictionary: ["_id": id1, "cells": [colA: "A", colB: "noteA"]]),
+            ValueElement(dictionary: ["_id": id2, "cells": [colA: "B", colB: "noteB"]])
         ]
         let doc = buildPopulatedTableDoc(expression: "[{col_a: \"A2\"}, {col_a: \"B2\"}]", destRows: seeded)
         let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
 
         let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
         XCTAssertEqual(rows.count, 2)
-        XCTAssertEqual(rows.map { $0.id }, ["a", "b"], "Keyless output rows reuse existing row ids positionally")
+        XCTAssertEqual(rows.map { $0.id }, [id1, id2], "Keyless rows reuse their stable positional id")
         XCTAssertEqual(rows.first?.cells?[colA]?.text, "A2")
+        XCTAssertEqual(rows.first?.cells?[colB]?.text, "noteA", "Positional reuse keeps the stored manual cell")
         XCTAssertEqual(rows.last?.cells?[colA]?.text, "B2")
     }
 
@@ -519,9 +528,11 @@ class TestFormulaTemplate_TableField: XCTestCase {
     /// be reused positionally onto B — B keeps its own id and manual cell, and the duplicate A gets a
     /// fresh identity rather than inheriting B's.
     func testDuplicateKeyDoesNotStealLaterRowIdentity() throws {
+        let idA = "\(guardTableID)_A"
+        let idB = "\(guardTableID)_B"
         let seeded = [
-            ValueElement(dictionary: ["_id": "A", "cells": [colA: "oldA", colB: "noteA"]]),
-            ValueElement(dictionary: ["_id": "B", "cells": [colA: "oldB", colB: "noteB"]])
+            ValueElement(dictionary: ["_id": idA, "cells": [colA: "oldA", colB: "noteA"]]),
+            ValueElement(dictionary: ["_id": idB, "cells": [colA: "oldB", colB: "noteB"]])
         ]
         let doc = buildPopulatedTableDoc(
             expression: "[{_key: \"A\", col_a: \"1\"}, {_key: \"A\", col_a: \"2\"}, {_key: \"B\", col_a: \"3\"}]",
@@ -531,18 +542,17 @@ class TestFormulaTemplate_TableField: XCTestCase {
         let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
         XCTAssertEqual(rows.count, 3)
 
-        let rowA = try XCTUnwrap(rows.first(where: { $0.id == "A" }))
+        let rowA = try XCTUnwrap(rows.first(where: { $0.id == idA }))
         XCTAssertEqual(rowA.cells?[colA]?.text, "1")
         XCTAssertEqual(rowA.cells?[colB]?.text, "noteA", "The first A keeps A's manual cell")
 
-        let rowB = try XCTUnwrap(rows.first(where: { $0.id == "B" }))
+        let rowB = try XCTUnwrap(rows.first(where: { $0.id == idB }))
         XCTAssertEqual(rowB.cells?[colA]?.text, "3")
         XCTAssertEqual(rowB.cells?[colB]?.text, "noteB", "B keeps its own id and manual cell")
 
-        let duplicateA = rows.filter { $0.id != "A" && $0.id != "B" }
-        XCTAssertEqual(duplicateA.count, 1, "The duplicate A gets its own fresh identity")
-        XCTAssertEqual(duplicateA.first?.cells?[colA]?.text, "2")
-        XCTAssertNil(duplicateA.first?.cells?[colB]?.text, "The duplicate A must not inherit B's manual cell")
+        let duplicateA = try XCTUnwrap(rows.first(where: { $0.id == "\(idA)-2" }), "The duplicate A gets a suffixed id")
+        XCTAssertEqual(duplicateA.cells?[colA]?.text, "2")
+        XCTAssertNil(duplicateA.cells?[colB]?.text, "The duplicate A must not inherit B's manual cell")
 
         XCTAssertEqual(Set(rows.compactMap { $0.id }).count, 3, "All three rows have distinct ids")
     }
@@ -550,9 +560,11 @@ class TestFormulaTemplate_TableField: XCTestCase {
     /// Regression (#4): an unkeyed row placed before a keyed row must not consume the keyed row's
     /// existing row positionally.
     func testUnkeyedRowDoesNotStealKeyedRowIdentity() throws {
+        let idA = "\(guardTableID)_A"
+        let idB = "\(guardTableID)_B"
         let seeded = [
-            ValueElement(dictionary: ["_id": "A", "cells": [colA: "oldA", colB: "noteA"]]),
-            ValueElement(dictionary: ["_id": "B", "cells": [colA: "oldB", colB: "noteB"]])
+            ValueElement(dictionary: ["_id": idA, "cells": [colA: "oldA", colB: "noteA"]]),
+            ValueElement(dictionary: ["_id": idB, "cells": [colA: "oldB", colB: "noteB"]])
         ]
         let doc = buildPopulatedTableDoc(
             expression: "[{col_a: \"x\"}, {_key: \"A\", col_a: \"y\"}]",
@@ -562,11 +574,11 @@ class TestFormulaTemplate_TableField: XCTestCase {
         let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
         XCTAssertEqual(rows.count, 2)
 
-        let rowA = try XCTUnwrap(rows.first(where: { $0.id == "A" }))
+        let rowA = try XCTUnwrap(rows.first(where: { $0.id == idA }))
         XCTAssertEqual(rowA.cells?[colA]?.text, "y")
         XCTAssertEqual(rowA.cells?[colB]?.text, "noteA", "A keeps its manual cell")
 
-        let keyless = try XCTUnwrap(rows.first(where: { $0.id != "A" }))
+        let keyless = try XCTUnwrap(rows.first(where: { $0.id == "\(guardTableID)_row1" }))
         XCTAssertEqual(keyless.cells?[colA]?.text, "x")
         XCTAssertNil(keyless.cells?[colB]?.text, "The unkeyed row must not inherit A's manual cell")
     }
@@ -581,6 +593,37 @@ class TestFormulaTemplate_TableField: XCTestCase {
         XCTAssertEqual(rows.count, 1, "The row must still be produced from an out-of-range numeric key")
         XCTAssertFalse((rows.first?.id ?? "").isEmpty, "The row must receive a non-empty id")
         XCTAssertEqual(rows.first?.cells?[colA]?.text, "X")
+    }
+
+    /// The merged row ids follow Kotlin's scheme exactly: `<fieldId>_<key>` for a keyed row, positional
+    /// `<fieldId>_rowN` when keyless, and a `-2` suffix for a repeated key.
+    func testMergedRowIdsFollowKotlinScopedScheme() throws {
+        let doc = buildPopulatedTableDoc(
+            expression: "[{_key: \"d1\", col_a: \"1\"}, {col_a: \"2\"}, {_key: \"d1\", col_a: \"3\"}]",
+            destRows: [])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.map { $0.id }, [
+            "\(guardTableID)_d1",     // keyed → <fieldId>_<key>
+            "\(guardTableID)_row2",   // keyless at position 2 → <fieldId>_rowN
+            "\(guardTableID)_d1-2"    // repeated key → suffixed
+        ], "Row ids must match Kotlin's scoped scheme")
+    }
+
+    /// Regression (#5): a document saved by Kotlin stores row ids as `<fieldId>_<key>` (e.g. `dst_table_001_d1`).
+    /// Reopening it in Swift must recompute the same id so the stored row — and its unmapped manual cell — survives.
+    func testKotlinScopedRowIdRetainsManualCellOnRecompute() throws {
+        let scopedID = "\(guardTableID)_d1"
+        let seeded = ValueElement(dictionary: ["_id": scopedID, "cells": [colA: "old", colB: "manual"]])
+        let doc = buildPopulatedTableDoc(expression: "[{_key: \"d1\", col_a: \"new\"}]", destRows: [seeded])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.id, scopedID, "Swift must recompute Kotlin's <fieldId>_<key> id")
+        XCTAssertEqual(rows.first?.cells?[colA]?.text, "new", "Mapped cell updates")
+        XCTAssertEqual(rows.first?.cells?[colB]?.text, "manual", "Unmapped manual cell must survive the recompute")
     }
 
     // MARK: - Merge engine: columns & cell values
@@ -626,8 +669,8 @@ class TestFormulaTemplate_TableField: XCTestCase {
     /// The stored `rowOrder` follows the formula's output order so reads render in that order.
     func testFormulaOutputOrderDrivesRowOrder() throws {
         let seeded = [
-            ValueElement(dictionary: ["_id": "a", "cells": [colA: "A"]]),
-            ValueElement(dictionary: ["_id": "b", "cells": [colA: "B"]])
+            ValueElement(dictionary: ["_id": "\(guardTableID)_a", "cells": [colA: "A"]]),
+            ValueElement(dictionary: ["_id": "\(guardTableID)_b", "cells": [colA: "B"]])
         ]
         // Output order: existing b first, then a new keyless row.
         let doc = buildPopulatedTableDoc(expression: "[{_key: \"b\", col_a: \"B2\"}, {col_a: \"C\"}]", destRows: seeded)
@@ -636,7 +679,7 @@ class TestFormulaTemplate_TableField: XCTestCase {
         let field = try XCTUnwrap(editor.field(fieldID: guardTableID))
         let valueIDs = field.value?.valueElements?.compactMap { $0.id } ?? []
         XCTAssertEqual(field.rowOrder, valueIDs, "rowOrder must match the stored rows' order")
-        XCTAssertEqual(field.rowOrder?.first, "b", "rowOrder must follow the formula output order")
+        XCTAssertEqual(field.rowOrder?.first, "\(guardTableID)_b", "rowOrder must follow the formula output order")
     }
 
     // MARK: - Collection source: read coverage

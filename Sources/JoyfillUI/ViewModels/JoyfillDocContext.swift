@@ -2005,8 +2005,9 @@ class JoyfillDocContext: EvaluationContext {
         }
     }
     
-    /// Merges a formula's row-object array into the table's rows, reusing each row's id (by `_id`/`_key`,
-    /// else position) so unchanged rows keep their cells; returns nil to skip a malformed (non-row) result.
+    /// Merges a formula's row-object array into the table's rows. Each row's id is derived deterministically
+    /// as `<fieldId>_<key>` (key = `_key`, else the row's `_id`, else positional `rowN`), matching Kotlin, so a
+    /// recompute reuses the stored row and keeps its unmapped cells; returns nil to skip a malformed result.
     private func mergeFormulaResultIntoTableRows(_ result: FormulaValue, field: JoyDocField) -> ValueUnion? {
         guard case .array(let formulaRows) = result else {
             Log("⚠️ Table formula result for \(field.id ?? "?") is not an array of rows; skipping write", type: .warning)
@@ -2024,52 +2025,44 @@ class JoyfillDocContext: EvaluationContext {
                 ?? columns.first(where: { $0.identifier == key })
                 ?? columns.first(where: { $0.title == key })
         }
-        func rowKey(from value: FormulaValue?) -> String? {
+        // Normalizes a row key the way Kotlin does: trim, replace `/ : .` with `-`, and render whole numbers
+        // without a decimal. Returns nil for a blank or non-scalar key so the row falls back to positional.
+        func normalizedKey(from value: FormulaValue?) -> String? {
+            let raw: String
             switch value {
-            case .string(let text): return text
-            case .number(let number): return number.truncatingRemainder(dividingBy: 1) == 0 ? (Int64(exactly: number).map(String.init) ?? String(number)) : String(number)
+            case .string(let text): raw = text
+            case .number(let number): raw = number.truncatingRemainder(dividingBy: 1) == 0 ? (Int64(exactly: number).map(String.init) ?? String(number)) : String(number)
             default: return nil
             }
+            let scrubbed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "/", with: "-")
+                .replacingOccurrences(of: ":", with: "-")
+                .replacingOccurrences(of: ".", with: "-")
+            return scrubbed.isEmpty ? nil : scrubbed
         }
 
+        let fieldPrefix = field.id ?? ""
         let existingRows = (field.value?.valueElements ?? []).filter { $0.deleted != true }
         var existingRowsByID: [String: ValueElement] = [:]
         for row in existingRows { if let id = row.id { existingRowsByID[id] = row } }
 
-        // Reserve rows an explicit `_id`/`_key` will claim, so a positional/duplicate row can't steal them.
-        var claimedExistingIDs = Set<String>()
-        for formulaRow in formulaRows {
-            guard case .dictionary(let rowObject) = formulaRow,
-                  let key = rowKey(from: rowObject["_id"]) ?? rowKey(from: rowObject["_key"]),
-                  existingRowsByID[key] != nil else { continue }
-            claimedExistingIDs.insert(key)
-        }
-
         var mergedRows: [ValueElement] = []
-        var assignedRowIDs = Set<String>()
+        var scopedIDUseCount: [String: Int] = [:]
         for (index, formulaRow) in formulaRows.enumerated() {
             guard case .dictionary(let rowObject) = formulaRow else {
                 Log("⚠️ Table formula row \(index) for \(field.id ?? "?") is not an object; skipping row", type: .warning)
                 continue
             }
-            let explicitRowKey = rowKey(from: rowObject["_id"]) ?? rowKey(from: rowObject["_key"])
-            var mergedRow: ValueElement
-            let rowID: String
-            if let key = explicitRowKey {
-                if !assignedRowIDs.contains(key), let existingRow = existingRowsByID[key] {
-                    mergedRow = existingRow; rowID = key
-                } else if !assignedRowIDs.contains(key) {
-                    mergedRow = ValueElement(dictionary: ["_id": key]); rowID = key
-                } else {
-                    rowID = generateObjectId(); mergedRow = ValueElement(dictionary: ["_id": rowID])
-                }
-            } else if index < existingRows.count, let id = existingRows[index].id,
-                      !assignedRowIDs.contains(id), !claimedExistingIDs.contains(id) {
-                mergedRow = existingRows[index]; rowID = id
-            } else {
-                rowID = generateObjectId(); mergedRow = ValueElement(dictionary: ["_id": rowID])
-            }
-            assignedRowIDs.insert(rowID)
+            // Row id = <fieldId>_<key>: `_key`, else the row's `_id`, else positional `rowN` (1-based).
+            let keyValue = normalizedKey(from: rowObject["_key"]) ?? normalizedKey(from: rowObject["_id"]) ?? "row\(index + 1)"
+            let baseID = "\(fieldPrefix)_\(keyValue)"
+            // A repeated key gets a `-2`, `-3`… suffix so duplicate rows keep distinct identities.
+            let priorUses = scopedIDUseCount[baseID, default: 0]
+            scopedIDUseCount[baseID] = priorUses + 1
+            let rowID = priorUses == 0 ? baseID : "\(baseID)-\(priorUses + 1)"
+
+            // Reuse the stored row (and its manual cells) when the computed id already exists; else start fresh.
+            var mergedRow = existingRowsByID[rowID] ?? ValueElement(dictionary: ["_id": rowID])
 
             var cells = mergedRow.cells ?? [:]
             for (columnKey, rawCellValue) in rowObject {
