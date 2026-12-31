@@ -515,6 +515,62 @@ class TestFormulaTemplate_TableField: XCTestCase {
         XCTAssertEqual(Set(ids).count, 2, "The two rows must have distinct ids")
     }
 
+    /// Regression (#4): with existing rows A and B and output keys [A, A, B], the duplicate A must not
+    /// be reused positionally onto B — B keeps its own id and manual cell, and the duplicate A gets a
+    /// fresh identity rather than inheriting B's.
+    func testDuplicateKeyDoesNotStealLaterRowIdentity() throws {
+        let seeded = [
+            ValueElement(dictionary: ["_id": "A", "cells": [colA: "oldA", colB: "noteA"]]),
+            ValueElement(dictionary: ["_id": "B", "cells": [colA: "oldB", colB: "noteB"]])
+        ]
+        let doc = buildPopulatedTableDoc(
+            expression: "[{_key: \"A\", col_a: \"1\"}, {_key: \"A\", col_a: \"2\"}, {_key: \"B\", col_a: \"3\"}]",
+            destRows: seeded)
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 3)
+
+        let rowA = try XCTUnwrap(rows.first(where: { $0.id == "A" }))
+        XCTAssertEqual(rowA.cells?[colA]?.text, "1")
+        XCTAssertEqual(rowA.cells?[colB]?.text, "noteA", "The first A keeps A's manual cell")
+
+        let rowB = try XCTUnwrap(rows.first(where: { $0.id == "B" }))
+        XCTAssertEqual(rowB.cells?[colA]?.text, "3")
+        XCTAssertEqual(rowB.cells?[colB]?.text, "noteB", "B keeps its own id and manual cell")
+
+        let duplicateA = rows.filter { $0.id != "A" && $0.id != "B" }
+        XCTAssertEqual(duplicateA.count, 1, "The duplicate A gets its own fresh identity")
+        XCTAssertEqual(duplicateA.first?.cells?[colA]?.text, "2")
+        XCTAssertNil(duplicateA.first?.cells?[colB]?.text, "The duplicate A must not inherit B's manual cell")
+
+        XCTAssertEqual(Set(rows.compactMap { $0.id }).count, 3, "All three rows have distinct ids")
+    }
+
+    /// Regression (#4): an unkeyed row placed before a keyed row must not consume the keyed row's
+    /// existing row positionally.
+    func testUnkeyedRowDoesNotStealKeyedRowIdentity() throws {
+        let seeded = [
+            ValueElement(dictionary: ["_id": "A", "cells": [colA: "oldA", colB: "noteA"]]),
+            ValueElement(dictionary: ["_id": "B", "cells": [colA: "oldB", colB: "noteB"]])
+        ]
+        let doc = buildPopulatedTableDoc(
+            expression: "[{col_a: \"x\"}, {_key: \"A\", col_a: \"y\"}]",
+            destRows: seeded)
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements)
+        XCTAssertEqual(rows.count, 2)
+
+        let rowA = try XCTUnwrap(rows.first(where: { $0.id == "A" }))
+        XCTAssertEqual(rowA.cells?[colA]?.text, "y")
+        XCTAssertEqual(rowA.cells?[colB]?.text, "noteA", "A keeps its manual cell")
+
+        let keyless = try XCTUnwrap(rows.first(where: { $0.id != "A" }))
+        XCTAssertEqual(keyless.cells?[colA]?.text, "x")
+        XCTAssertNil(keyless.cells?[colB]?.text, "The unkeyed row must not inherit A's manual cell")
+    }
+
     /// A numeric row key too large for Int64 must degrade to a string key, not trap.
     func testOutOfRangeNumericRowKeyDoesNotCrash() throws {
         // 9999999999 * 9999999999 ≈ 1e20, a whole number beyond Int64.max.

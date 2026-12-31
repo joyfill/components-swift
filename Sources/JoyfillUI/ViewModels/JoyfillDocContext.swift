@@ -2036,6 +2036,15 @@ class JoyfillDocContext: EvaluationContext {
         var existingRowsByID: [String: ValueElement] = [:]
         for row in existingRows { if let id = row.id { existingRowsByID[id] = row } }
 
+        // Reserve rows an explicit `_id`/`_key` will claim, so a positional/duplicate row can't steal them.
+        var claimedExistingIDs = Set<String>()
+        for formulaRow in formulaRows {
+            guard case .dictionary(let rowObject) = formulaRow,
+                  let key = rowKey(from: rowObject["_id"]) ?? rowKey(from: rowObject["_key"]),
+                  existingRowsByID[key] != nil else { continue }
+            claimedExistingIDs.insert(key)
+        }
+
         var mergedRows: [ValueElement] = []
         var assignedRowIDs = Set<String>()
         for (index, formulaRow) in formulaRows.enumerated() {
@@ -2043,16 +2052,19 @@ class JoyfillDocContext: EvaluationContext {
                 Log("⚠️ Table formula row \(index) for \(field.id ?? "?") is not an object; skipping row", type: .warning)
                 continue
             }
-            // Stable row id: explicit _id/_key, else the unclaimed row at this position, else a fresh id;
-            // assignedRowIDs stops a duplicate key from producing two rows with the same id.
             let explicitRowKey = rowKey(from: rowObject["_id"]) ?? rowKey(from: rowObject["_key"])
             var mergedRow: ValueElement
-            var rowID: String
-            if let key = explicitRowKey, !assignedRowIDs.contains(key), let existingRow = existingRowsByID[key] {
-                mergedRow = existingRow; rowID = key
-            } else if let key = explicitRowKey, !assignedRowIDs.contains(key) {
-                mergedRow = ValueElement(dictionary: ["_id": key]); rowID = key
-            } else if index < existingRows.count, let id = existingRows[index].id, !assignedRowIDs.contains(id) {
+            let rowID: String
+            if let key = explicitRowKey {
+                if !assignedRowIDs.contains(key), let existingRow = existingRowsByID[key] {
+                    mergedRow = existingRow; rowID = key
+                } else if !assignedRowIDs.contains(key) {
+                    mergedRow = ValueElement(dictionary: ["_id": key]); rowID = key
+                } else {
+                    rowID = generateObjectId(); mergedRow = ValueElement(dictionary: ["_id": rowID])
+                }
+            } else if index < existingRows.count, let id = existingRows[index].id,
+                      !assignedRowIDs.contains(id), !claimedExistingIDs.contains(id) {
                 mergedRow = existingRows[index]; rowID = id
             } else {
                 rowID = generateObjectId(); mergedRow = ValueElement(dictionary: ["_id": rowID])
