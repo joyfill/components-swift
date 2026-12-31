@@ -12,6 +12,8 @@ struct NumberView: View {
     @State private var displayText: String = ""
     @State private var lastModelValue: Double?
     @State private var debounceTask: Task<Void, Never>?
+    // Set on a real edit; keeps an untouched value from being rounded or committed.
+    @State private var hasEdited: Bool = false
 
     public init(numberDataModel: NumberDataModel, eventHandler: FieldChangeEvents) {
         self.numberDataModel = numberDataModel
@@ -36,6 +38,9 @@ struct NumberView: View {
         let textBinding = Binding<String>(
             get: { displayText },
             set: { newValue in
+                // Ignore SwiftUI's echo of the current text on focus; only filter a real edit.
+                guard newValue != displayText else { return }
+                hasEdited = true
                 // Filter against the decimal-places limit when set; otherwise pass through unchanged.
                 let accepted: String
                 if let places = numberDataModel.decimalPlaces {
@@ -68,7 +73,11 @@ struct NumberView: View {
                     if focused {
                         eventHandler.onFocus(event: numberDataModel.fieldIdentifier)
                     } else {
-                        updateFieldValue()
+                        // Limited field: commit only a real edit so an untouched value isn't rewritten; no-limit field commits on blur as before.
+                        if numberDataModel.decimalPlaces == nil || hasEdited {
+                            updateFieldValue()
+                        }
+                        hasEdited = false
                     }
                 }
                 .onChange(of: displayText) { newValue in
@@ -83,6 +92,7 @@ struct NumberView: View {
                 displayText = formatNumber(numberDataModel.number)
             }
             lastModelValue = numberDataModel.number
+            hasEdited = false
         }
         .onChange(of: navigationFocusFieldId) { newValue in
             if newValue == numberDataModel.fieldIdentifier.fieldID {
@@ -98,6 +108,7 @@ struct NumberView: View {
                     displayText = newFormatted
                 }
                 lastModelValue = newValue
+                hasEdited = false
             }
         }
     }

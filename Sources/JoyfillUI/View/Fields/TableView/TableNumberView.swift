@@ -65,6 +65,8 @@ struct TableNumberView: View {
         Binding<String>(
             get: { number },
             set: { newValue in
+                // Ignore SwiftUI's echo of the current text on focus; only filter a real edit.
+                guard newValue != number else { return }
                 let accepted: String
                 if let places = cellModel.data.decimalPlaces {
                     accepted = Utility.enforceDecimalPlaces(newValue, decimalPlaces: places)
