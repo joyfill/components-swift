@@ -1964,6 +1964,19 @@ class JoyfillDocContext: EvaluationContext {
     /// Updates a field's value based on a formula evaluation result
     /// - Parameters:
     ///   - identifier: The field identifier
+    /// True when a top-level MAP collapsed a non-empty source to an empty result (every row's mapping failed), so the table must not be cleared.
+    private func tableMapResultCollapsedByFailure(field: JoyDocField, result value: FormulaValue) -> Bool {
+        guard case .array(let rows) = value, rows.isEmpty else { return false }
+        guard let formulaInfo = getFormulaForField(field),
+              case .success(let ast) = parser.parse(formula: formulaInfo.formulaString),
+              case .functionCall(let name, let arguments) = ast,
+              name.uppercased() == "MAP",
+              let sourceNode = arguments.first else { return false }
+        guard case .success(let sourceValue) = evaluator.evaluate(node: sourceNode, context: self),
+              case .array(let sourceRows) = sourceValue else { return false }
+        return !sourceRows.isEmpty
+    }
+
     ///   - value: The formula result value
     ///   - key: The field property to update (e.g., "value", "hidden", etc.)
     private func updateFieldWithFormulaResult(identifier: String, value: FormulaValue, key: String = "value", isDefaultFallback: Bool = false) {
@@ -1993,9 +2006,9 @@ class JoyfillDocContext: EvaluationContext {
             }
             // A document formula on a table populates its rows from the result by merging (not replacing).
             if field.fieldType == .table {
-                // A failed or defaulted evaluation must never wipe a formula-managed table.
-                if isDefaultFallback {
-                    Log("🧮 Table '\(identifier)' formula skipped: default/fallback result would not merge", type: .debug)
+                // Never wipe a formula-managed table on a failed/defaulted eval or a failure-collapsed MAP.
+                if isDefaultFallback || tableMapResultCollapsedByFailure(field: field, result: value) {
+                    Log("🧮 Table '\(identifier)' formula skipped: failed/empty result would not merge", type: .debug)
                     return
                 }
                 guard let mergedTableValue = mergeFormulaResultIntoTableRows(value, field: field) else { return }

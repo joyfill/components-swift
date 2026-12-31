@@ -803,6 +803,20 @@ class TestFormulaTemplate_TableField: XCTestCase {
         XCTAssertEqual(dst.last?.cells?[srcName]?.text, "C")
     }
 
+    // MARK: - Failed map vs genuine empty (reviewer #6)
+
+    /// Regression (#6): an error inside `map` (here `10 / 0`) must NOT be read as a genuine empty result
+    /// and wipe the table; the seeded row and its manual note must survive.
+    func testFailedMapDoesNotWipeTable() throws {
+        let seeded = ValueElement(dictionary: ["_id": "\(guardTableID)_r1", "cells": [colA: "x", colB: "manual"]])
+        let doc = buildPopulatedTableDoc(expression: "map([0], (n) -> {col_a: 10 / n})", destRows: [seeded])
+        let editor = DocumentEditor(document: doc, config: DocumentEditorConfig(validateSchema: false))
+
+        let rows = try XCTUnwrap(editor.field(fieldID: guardTableID)?.value?.valueElements, "A failed map must not wipe a formula-managed table")
+        XCTAssertEqual(rows.count, 1, "The seeded row must survive a failed map")
+        XCTAssertEqual(rows.first?.cells?[colB]?.text, "manual", "The manual note must survive a failed map")
+    }
+
     // MARK: - Empty source / empty result (reviewer #1, #2)
 
     /// Regression (#1): deleting EVERY source collection row through the collection UI's own path
