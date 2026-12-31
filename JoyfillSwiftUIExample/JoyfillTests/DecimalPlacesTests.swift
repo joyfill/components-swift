@@ -609,6 +609,80 @@ final class DecimalPlacesTests: XCTestCase {
         tableViewModel(editor).addRow()
         XCTAssertEqual(newRowNumber(editor) ?? .nan, 1.239, accuracy: 1e-9)
     }
+
+    // MARK: - Dependent formula rounding (a formula reading another formula's result)
+
+    /// amount = 6.28318 / 2 (= 3.14159) with an optional limit; total = amount * 100 reads amount.
+    private func dependentFormulaDoc(amountDecimalPlaces: Int?) -> JoyDoc {
+        var amount: [String: Any] = [
+            "_id": "amount", "identifier": "amount", "file": fileID, "type": "number",
+            "formulas": [["_id": "amount_applied", "formula": "amount_formula", "key": "value"]],
+        ]
+        if let dp = amountDecimalPlaces { amount["decimalPlaces"] = dp }
+        let total: [String: Any] = [
+            "_id": "total", "identifier": "total", "file": fileID, "type": "number",
+            "formulas": [["_id": "total_applied", "formula": "total_formula", "key": "value"]],
+        ]
+        return JoyDoc(dictionary: [
+            "_id": "doc-dp",
+            "files": [["_id": fileID, "pageOrder": [pageID],
+                       "pages": [page(fieldPositions: [
+                           fieldPosition("fp-amount", field: "amount", type: "number"),
+                           fieldPosition("fp-total", field: "total", type: "number"),
+                       ])]]],
+            "fields": [amount, total],
+            "formulas": [
+                ["_id": "amount_formula", "type": "calc", "scope": "private", "expression": "6.28318 / 2"],
+                ["_id": "total_formula", "type": "calc", "scope": "private", "expression": "amount * 100"],
+            ],
+        ])
+    }
+
+    func testDependentFormula_onLoad_usesRoundedResult() {
+        // amount rounds to 3.14, so total must be 3.14 * 100 = 314, not the raw 3.14159 * 100 = 314.159.
+        let editor = documentEditor(dependentFormulaDoc(amountDecimalPlaces: 2))
+        XCTAssertEqual(editor.value(ofFieldWithIdentifier: "amount")?.number ?? .nan, 3.14, accuracy: 1e-9)
+        XCTAssertEqual(editor.value(ofFieldWithIdentifier: "total")?.number ?? .nan, 314, accuracy: 1e-9)
+    }
+
+    func testDependentFormula_onLoad_noLimitKeepsFullPrecision() {
+        let editor = documentEditor(dependentFormulaDoc(amountDecimalPlaces: nil))
+        XCTAssertEqual(editor.value(ofFieldWithIdentifier: "amount")?.number ?? .nan, 3.14159, accuracy: 1e-9)
+        XCTAssertEqual(editor.value(ofFieldWithIdentifier: "total")?.number ?? .nan, 314.159, accuracy: 1e-9)
+    }
+
+    /// source is a plain number the user edits; amount = source / 2 with a 2-place limit.
+    private func sourceDependentDoc() -> JoyDoc {
+        let source: [String: Any] = ["_id": "source", "identifier": "source", "file": fileID, "type": "number", "value": 6.28318]
+        let amount: [String: Any] = [
+            "_id": "amount", "identifier": "amount", "file": fileID, "type": "number", "decimalPlaces": 2,
+            "formulas": [["_id": "amount_applied", "formula": "amount_formula", "key": "value"]],
+        ]
+        return JoyDoc(dictionary: [
+            "_id": "doc-dp",
+            "files": [["_id": fileID, "pageOrder": [pageID],
+                       "pages": [page(fieldPositions: [
+                           fieldPosition("fp-source", field: "source", type: "number"),
+                           fieldPosition("fp-amount", field: "amount", type: "number"),
+                       ])]]],
+            "fields": [source, amount],
+            "formulas": [
+                ["_id": "amount_formula", "type": "calc", "scope": "private", "expression": "source / 2"],
+            ],
+        ])
+    }
+
+    func testDependentFormula_afterSourceEdit_resultIsRounded() {
+        let editor = documentEditor(sourceDependentDoc())
+        XCTAssertEqual(editor.value(ofFieldWithIdentifier: "amount")?.number ?? .nan, 3.14, accuracy: 1e-9)
+
+        // Edit source: 12.56636 / 2 = 6.28318 -> amount must recompute to the rounded 6.28.
+        editor.onChange(event: FieldChangeData(
+            fieldIdentifier: FieldIdentifier(fieldID: "source", pageID: pageID, fileID: fileID),
+            updateValue: .double(12.56636)))
+
+        XCTAssertEqual(editor.value(ofFieldWithIdentifier: "amount")?.number ?? .nan, 6.28, accuracy: 1e-9)
+    }
 }
 
 /// Captures emitted `Change`s so a test can assert the value the SDK persisted and emitted.
