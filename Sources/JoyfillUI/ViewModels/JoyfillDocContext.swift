@@ -2047,20 +2047,22 @@ class JoyfillDocContext: EvaluationContext {
                 ?? columns.first(where: { $0.identifier == key })
                 ?? columns.first(where: { $0.title == key })
         }
-        // Normalizes a row key the way Kotlin does: trim, replace `/ : .` with `-`, and render whole numbers
-        // without a decimal. Returns nil for a blank or non-scalar key so the row falls back to positional.
-        func normalizedKey(from value: FormulaValue?) -> String? {
+        // Encodes a row key to match Kotlin: percent-encode `% / : . ~`; nil for an empty or non-scalar key.
+        func encodedKey(from value: FormulaValue?) -> String? {
             let raw: String
             switch value {
             case .string(let text): raw = text
-            case .number(let number): raw = number.truncatingRemainder(dividingBy: 1) == 0 ? (Int64(exactly: number).map(String.init) ?? String(number)) : String(number)
+            case .number(let number): raw = String(number)
             default: return nil
             }
-            let scrubbed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "/", with: "-")
-                .replacingOccurrences(of: ":", with: "-")
-                .replacingOccurrences(of: ".", with: "-")
-            return scrubbed.isEmpty ? nil : scrubbed
+            guard !raw.isEmpty else { return nil }
+            // Encode `%` first so an existing percent sign isn't confused with the escapes added below.
+            return raw
+                .replacingOccurrences(of: "%", with: "%25")
+                .replacingOccurrences(of: "/", with: "%2F")
+                .replacingOccurrences(of: ":", with: "%3A")
+                .replacingOccurrences(of: ".", with: "%2E")
+                .replacingOccurrences(of: "~", with: "%7E")
         }
 
         let fieldPrefix = field.id ?? ""
@@ -2075,13 +2077,13 @@ class JoyfillDocContext: EvaluationContext {
                 Log("⚠️ Table formula row \(index) for \(field.id ?? "?") is not an object; skipping row", type: .warning)
                 continue
             }
-            // Row id = <fieldId>_<key>: `_key`, else the row's `_id`, else positional `rowN` (1-based).
-            let keyValue = normalizedKey(from: rowObject["_key"]) ?? normalizedKey(from: rowObject["_id"]) ?? "row\(index + 1)"
+            // Row id = <fieldId>_<value>: `_id`, else `_key` when `_id` is blank, else generated positional `~N`.
+            let keyValue = encodedKey(from: rowObject["_id"]) ?? encodedKey(from: rowObject["_key"]) ?? "~\(index + 1)"
             let baseID = "\(fieldPrefix)_\(keyValue)"
-            // A repeated key gets a `-2`, `-3`… suffix so duplicate rows keep distinct identities.
+            // A repeated key gets a `~2`, `~3`… suffix so duplicate rows keep distinct identities.
             let priorUses = scopedIDUseCount[baseID, default: 0]
             scopedIDUseCount[baseID] = priorUses + 1
-            let rowID = priorUses == 0 ? baseID : "\(baseID)-\(priorUses + 1)"
+            let rowID = priorUses == 0 ? baseID : "\(baseID)~\(priorUses + 1)"
 
             // Reuse the stored row (and its manual cells) when the computed id already exists; else start fresh.
             var mergedRow = existingRowsByID[rowID] ?? ValueElement(dictionary: ["_id": rowID])
