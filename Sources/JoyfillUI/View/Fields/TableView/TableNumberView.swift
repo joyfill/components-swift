@@ -67,12 +67,8 @@ struct TableNumberView: View {
             set: { newValue in
                 // Ignore SwiftUI's echo of the current text on focus; only filter a real edit.
                 guard newValue != number else { return }
-                let accepted: String
-                if let places = cellModel.data.decimalPlaces {
-                    accepted = Utility.enforceDecimalPlaces(newValue, decimalPlaces: places)
-                } else {
-                    accepted = newValue
-                }
+                // Keystroke filters live; a paste is parsed and rounded once, or rejected; no-limit passes through.
+                let accepted = Utility.acceptNumberEdit(newValue, previous: number, decimalPlaces: cellModel.data.decimalPlaces)
                 if number != accepted { number = accepted }
             }
         )

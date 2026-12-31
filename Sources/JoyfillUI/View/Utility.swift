@@ -45,6 +45,48 @@ class Utility {
         return result
     }
 
+    /// Accepts a number edit: a single-character keystroke keeps live filtering (a typed comma is a decimal point); a whole-string insertion (paste) strips thousands commas from a properly grouped number, else treats a lone comma as a decimal point, then rounds once, or rejects (returns `previous`). A limitless field passes through.
+    static func acceptNumberEdit(_ proposed: String, previous: String, decimalPlaces: Int?) -> String {
+        guard let places = decimalPlaces else { return proposed }
+        if isSingleCharacterEdit(from: previous, to: proposed) {
+            return enforceDecimalPlaces(proposed, decimalPlaces: places)
+        }
+        // Paste: a grouped number's commas are thousands separators and drop out; otherwise a lone comma is a decimal point.
+        let candidate = isProperlyGroupedNumber(proposed) ? proposed.replacingOccurrences(of: ",", with: "") : proposed
+        guard isStrictNumberString(candidate), let parsed = parseNumber(candidate, decimalPlaces: places) else { return previous }
+        return formatNumberForDisplay(parsed)
+    }
+
+    /// True when `text` is a US-style grouped number: 1–3 leading digits (no leading zero) then one or more comma groups of exactly three digits, and an optional dotted fraction; its commas are thousands separators.
+    private static func isProperlyGroupedNumber(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        return trimmed.range(of: "^-?[1-9]\\d{0,2}(,\\d{3})+(\\.\\d+)?$", options: .regularExpression) != nil
+    }
+
+    /// True when `text` is a single number: optional leading minus, digits and at most one separator ("." or ","); rejects exponents, extra separators and other characters.
+    private static func isStrictNumberString(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        var sawSeparator = false
+        var sawDigit = false
+        for (index, character) in trimmed.enumerated() {
+            if character == "-" { if index != 0 { return false }; continue }
+            if character == "." || character == "," { if sawSeparator { return false }; sawSeparator = true; continue }
+            if character.isASCII, character.isNumber { sawDigit = true; continue }
+            return false
+        }
+        return sawDigit
+    }
+
+    /// True when `new` differs from `old` by a single inserted, deleted or replaced character (a keystroke, not a paste).
+    private static func isSingleCharacterEdit(from old: String, to new: String) -> Bool {
+        let o = Array(old), n = Array(new)
+        var prefix = 0
+        while prefix < o.count, prefix < n.count, o[prefix] == n[prefix] { prefix += 1 }
+        var suffix = 0
+        while suffix < o.count - prefix, suffix < n.count - prefix, o[o.count - 1 - suffix] == n[n.count - 1 - suffix] { suffix += 1 }
+        return (o.count - prefix - suffix) <= 1 && (n.count - prefix - suffix) <= 1
+    }
+
     /// Rounds `value` half away from zero to `places` decimals via `Decimal` (Excel `ROUND`, no binary-float drift).
     static func roundToDecimalPlaces(_ value: Double, _ places: Int) -> Double {
         var input = Decimal(string: String(value)) ?? Decimal(value)
@@ -84,6 +126,20 @@ class Utility {
         return doubleFromDecimal(decimal)
     }
     
+    private static let numberDisplayFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 0
+        formatter.maximumFractionDigits = 10
+        formatter.usesGroupingSeparator = false
+        return formatter
+    }()
+
+    /// Formats a committed number for the text field (no grouping, up to 10 fraction digits), matching the field and cell formatters.
+    static func formatNumberForDisplay(_ number: Double) -> String {
+        numberDisplayFormatter.string(from: NSNumber(value: number)) ?? ""
+    }
+
     /// Rounds a number column's default value to its `decimalPlaces` limit when one is set, so a new row matches entry rules; other values and limitless columns pass through.
     static func roundedCellValue(_ value: ValueUnion, for column: FieldTableColumn) -> ValueUnion {
         guard column.type == .number, let places = column.decimalPlaces, let number = value.number else { return value }

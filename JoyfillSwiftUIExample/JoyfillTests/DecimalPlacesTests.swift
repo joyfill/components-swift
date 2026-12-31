@@ -157,9 +157,113 @@ final class DecimalPlacesTests: XCTestCase {
     }
 
     func testEnforce_dropsLettersAndExponent() {
-        // Letters (including "e") are dropped, matching the cross-platform "1e3 -> 13" outcome.
+        // Live keystroke filter drops letters as typed; a pasted "1e3" is rejected instead (see acceptNumberEdit tests).
         XCTAssertEqual(Utility.enforceDecimalPlaces("1e3", decimalPlaces: 2), "13")
         XCTAssertEqual(Utility.enforceDecimalPlaces("1a2", decimalPlaces: 2), "12")
+    }
+
+    // MARK: - Whole-string insertions (paste): acceptNumberEdit
+
+    func testAcceptNumberEdit_keystrokeFiltersLive() {
+        // A single-character edit keeps the live filter (third decimal blocked as typed).
+        XCTAssertEqual(Utility.acceptNumberEdit("1.235", previous: "1.23", decimalPlaces: 2), "1.23")
+    }
+
+    func testAcceptNumberEdit_pasteRoundsOnce() {
+        // Pasting the whole string parses and rounds once instead of truncating.
+        XCTAssertEqual(Utility.acceptNumberEdit("1.235", previous: "", decimalPlaces: 2), "1.24")
+    }
+
+    func testAcceptNumberEdit_pasteZeroPlacesRoundsToInteger() {
+        XCTAssertEqual(Utility.acceptNumberEdit("6.5", previous: "", decimalPlaces: 0), "7")
+    }
+
+    func testAcceptNumberEdit_pasteRejectsExponent() {
+        // "1e3" is rejected (previous kept), not salvaged to "13".
+        XCTAssertEqual(Utility.acceptNumberEdit("1e3", previous: "", decimalPlaces: 2), "")
+    }
+
+    func testAcceptNumberEdit_pasteGroupedStripsThousandsCommas() {
+        // A properly grouped paste treats commas as thousands separators (cross-SDK rule).
+        XCTAssertEqual(Utility.acceptNumberEdit("1,234.56", previous: "", decimalPlaces: 2), "1234.56")
+        XCTAssertEqual(Utility.acceptNumberEdit("1,234", previous: "", decimalPlaces: 0), "1234")
+    }
+
+    func testAcceptNumberEdit_pasteLoneCommaIsDecimal() {
+        // A comma that isn't valid grouping is a decimal point.
+        XCTAssertEqual(Utility.acceptNumberEdit("6,5", previous: "", decimalPlaces: 1), "6.5")
+        XCTAssertEqual(Utility.acceptNumberEdit("0,125", previous: "", decimalPlaces: 3), "0.125")
+    }
+
+    func testAcceptNumberEdit_pasteRejectsTwoDecimalPoints() {
+        // Not grouping and has two decimal points -> rejected, not prefix-parsed.
+        XCTAssertEqual(Utility.acceptNumberEdit("1.234.56", previous: "", decimalPlaces: 2), "")
+    }
+
+    func testAcceptNumberEdit_noLimitPassesThrough() {
+        XCTAssertEqual(Utility.acceptNumberEdit("1.239", previous: "", decimalPlaces: nil), "1.239")
+    }
+
+    func testAcceptNumberEdit_pastePlainNumbers() {
+        XCTAssertEqual(Utility.acceptNumberEdit("1234", previous: "", decimalPlaces: 0), "1234")
+        XCTAssertEqual(Utility.acceptNumberEdit("3.14", previous: "", decimalPlaces: 2), "3.14")
+        XCTAssertEqual(Utility.acceptNumberEdit("-3.14", previous: "", decimalPlaces: 2), "-3.14")
+        XCTAssertEqual(Utility.acceptNumberEdit("12.5", previous: "", decimalPlaces: 0), "13")
+    }
+
+    func testAcceptNumberEdit_pasteGroupedMultipleGroups() {
+        XCTAssertEqual(Utility.acceptNumberEdit("1,234,567", previous: "", decimalPlaces: 0), "1234567")
+        XCTAssertEqual(Utility.acceptNumberEdit("1,234,567.89", previous: "", decimalPlaces: 2), "1234567.89")
+        XCTAssertEqual(Utility.acceptNumberEdit("12,345", previous: "", decimalPlaces: 0), "12345")
+        XCTAssertEqual(Utility.acceptNumberEdit("123,456", previous: "", decimalPlaces: 0), "123456")
+    }
+
+    func testAcceptNumberEdit_pasteGroupedNegative() {
+        XCTAssertEqual(Utility.acceptNumberEdit("-1,234", previous: "", decimalPlaces: 0), "-1234")
+        XCTAssertEqual(Utility.acceptNumberEdit("-1,234.56", previous: "", decimalPlaces: 2), "-1234.56")
+    }
+
+    func testAcceptNumberEdit_pasteGroupedRoundsFraction() {
+        XCTAssertEqual(Utility.acceptNumberEdit("1,234.567", previous: "", decimalPlaces: 2), "1234.57")
+        XCTAssertEqual(Utility.acceptNumberEdit("1,234.56", previous: "", decimalPlaces: 0), "1235")
+    }
+
+    func testAcceptNumberEdit_pasteLoneCommaNegativeAndLeading() {
+        XCTAssertEqual(Utility.acceptNumberEdit("-6,5", previous: "", decimalPlaces: 1), "-6.5")
+        XCTAssertEqual(Utility.acceptNumberEdit(",5", previous: "", decimalPlaces: 1), "0.5")
+    }
+
+    func testAcceptNumberEdit_pasteNotGroupedIsDecimal() {
+        // First group over three digits, or a short group, isn't valid grouping -> single comma is a decimal point.
+        XCTAssertEqual(Utility.acceptNumberEdit("1234,567", previous: "", decimalPlaces: 3), "1234.567")
+        XCTAssertEqual(Utility.acceptNumberEdit("1,23", previous: "", decimalPlaces: 2), "1.23")
+    }
+
+    func testAcceptNumberEdit_pasteRejectsInvalid() {
+        XCTAssertEqual(Utility.acceptNumberEdit("1,23,456", previous: "", decimalPlaces: 2), "")  // not valid grouping, two commas
+        XCTAssertEqual(Utility.acceptNumberEdit("12a3", previous: "", decimalPlaces: 2), "")       // letters
+        XCTAssertEqual(Utility.acceptNumberEdit("1E3", previous: "", decimalPlaces: 2), "")        // uppercase exponent
+        XCTAssertEqual(Utility.acceptNumberEdit("1.2.3", previous: "", decimalPlaces: 2), "")      // two decimal points
+    }
+
+    func testAcceptNumberEdit_pasteRejectKeepsPreviousValue() {
+        // A rejected paste leaves the prior text in place.
+        XCTAssertEqual(Utility.acceptNumberEdit("1e3", previous: "4.2", decimalPlaces: 2), "4.2")
+    }
+
+    func testAcceptNumberEdit_keystrokeCommaIsDecimal() {
+        // A typed comma stays a decimal separator (not grouping).
+        XCTAssertEqual(Utility.acceptNumberEdit("6,", previous: "6", decimalPlaces: 1), "6,")
+    }
+
+    func testAcceptNumberEdit_keystrokeDeletionAndOverflowFilter() {
+        XCTAssertEqual(Utility.acceptNumberEdit("6.5", previous: "6.55", decimalPlaces: 2), "6.5")
+        XCTAssertEqual(Utility.acceptNumberEdit("6.555", previous: "6.55", decimalPlaces: 2), "6.55")
+    }
+
+    func testAcceptNumberEdit_noLimitGroupingNotApplied() {
+        // A limitless field passes input through unchanged; grouping only applies when a limit is set.
+        XCTAssertEqual(Utility.acceptNumberEdit("1,234.56", previous: "", decimalPlaces: nil), "1,234.56")
     }
 
     func testEnforce_minusOnlyLeading() {
