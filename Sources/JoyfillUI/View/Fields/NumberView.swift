@@ -40,12 +40,12 @@ struct NumberView: View {
             set: { newValue in
                 // Ignore SwiftUI's echo of the current text on focus; only filter a real edit.
                 guard newValue != displayText else { return }
-                hasEdited = true
                 // Keystroke filters live; a paste is parsed and rounded once, or rejected; no-limit passes through.
                 let accepted = Utility.acceptNumberEdit(newValue, previous: displayText, decimalPlaces: numberDataModel.decimalPlaces)
                 // Only update if really changing to avoid triggering unnecessary redraws
                 if displayText != accepted {
                     displayText = accepted
+                    hasEdited = true
                 }
             }
         )

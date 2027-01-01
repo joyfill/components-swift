@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import Foundation
 import JoyfillModel
 @testable import Joyfill
@@ -787,6 +788,118 @@ final class DecimalPlacesTests: XCTestCase {
 
         XCTAssertEqual(editor.value(ofFieldWithIdentifier: "amount")?.number ?? .nan, 6.28, accuracy: 1e-9)
     }
+
+    // MARK: - Hosted editors: edits through the real text field
+
+    /// Hosts `view`, replaces its text field's whole text with `text` in one insertion, then leaves the field.
+    @MainActor
+    private func replaceTextAndBlur<Content: View>(in view: Content, with text: String) async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await settle()
+
+        let textField = try XCTUnwrap(firstTextField(in: window))
+        XCTAssertTrue(textField.becomeFirstResponder())
+        try await settle()
+        textField.selectAll(nil)
+        textField.insertText(text)
+        try await settle()
+        XCTAssertTrue(textField.resignFirstResponder())
+        try await settle()
+    }
+
+    /// Edits a hosted NumberView and returns the changes it emitted.
+    @MainActor
+    private func editHostedField(_ editor: DocumentEditor, with text: String, decimalPlaces: Int?) async throws -> [FieldChangeData] {
+        let events = DPFieldEvents(editor)
+        let model = NumberDataModel(fieldIdentifier: FieldIdentifier(fieldID: numberFieldID, pageID: pageID, fileID: fileID),
+                                    number: editor.field(fieldID: numberFieldID)?.value?.number,
+                                    decimalPlaces: decimalPlaces,
+                                    mode: .fill)
+        try await replaceTextAndBlur(in: NumberView(numberDataModel: model, eventHandler: events), with: text)
+        XCTAssertEqual(events.focusCount, 1)
+        return events.changes
+    }
+
+    /// Edits the first cell of a hosted TableNumberView, built by the real view model, and returns the editor and emitted changes.
+    @MainActor
+    private func editHostedCell(value: Double, with text: String, decimalPlaces: Int?) async throws -> (DocumentEditor, [Change]) {
+        var captured: [Change] = []
+        let events = DPChangeCapture { captured.append(contentsOf: $0) }
+        let editor = DocumentEditor(
+            document: tableDoc(columnDecimalPlaces: decimalPlaces, cellValue: value),
+            config: DocumentEditorConfig(events: events,
+                                         license: ProcessInfo.processInfo.environment["JOYFILL_TEST_LICENSE"] ?? licenseKey,
+                                         validateSchema: false))
+        let viewModel = tableViewModel(editor)
+        var cell = try XCTUnwrap(viewModel.tableDataModel.cellModels.first?.cells.first)
+        try await replaceTextAndBlur(in: TableNumberView(cellModel: Binding(get: { cell }, set: { cell = $0 })), with: text)
+        return (editor, captured)
+    }
+
+    private func settle() async throws {
+        try await Task.sleep(nanoseconds: 300_000_000)
+    }
+
+    @MainActor
+    private func firstTextField(in view: UIView) -> UITextField? {
+        if let textField = view as? UITextField { return textField }
+        return view.subviews.lazy.compactMap { self.firstTextField(in: $0) }.first
+    }
+
+    @MainActor
+    func testHostedNumberView_rejectedPasteThenBlur_leavesValueUntouched() async throws {
+        let editor = documentEditor(numberFieldDoc(value: 1.239, decimalPlaces: 2))
+        let changes = try await editHostedField(editor, with: "1e3", decimalPlaces: 2)
+
+        XCTAssertTrue(changes.isEmpty, "a rejected edit must not emit a change")
+        XCTAssertEqual(editor.field(fieldID: numberFieldID)?.value?.number, 1.239)
+        XCTAssertEqual(fieldStatus(editor, numberFieldID), .invalid)
+    }
+
+    @MainActor
+    func testHostedNumberView_acceptedPasteThenBlur_savesNewValue() async throws {
+        let editor = documentEditor(numberFieldDoc(value: 1.239, decimalPlaces: 2))
+        let changes = try await editHostedField(editor, with: "4.5", decimalPlaces: 2)
+
+        XCTAssertEqual(changes.last?.updateValue?.number, 4.5)
+        XCTAssertEqual(editor.field(fieldID: numberFieldID)?.value?.number, 4.5)
+        XCTAssertEqual(fieldStatus(editor, numberFieldID), .valid)
+    }
+
+    @MainActor
+    func testHostedTableNumberView_rejectedPasteThenBlur_leavesValueUntouched() async throws {
+        let (editor, changes) = try await editHostedCell(value: 1.239, with: "1e3", decimalPlaces: 2)
+
+        XCTAssertTrue(changes.isEmpty, "a rejected edit must not emit a change")
+        XCTAssertEqual(newRowNumber(editor), 1.239)
+        XCTAssertEqual(firstCellStatus(editor, field: tableFieldID, column: numberColumnID), .invalid)
+    }
+
+    @MainActor
+    func testHostedTableNumberView_acceptedPasteThenBlur_savesNewValue() async throws {
+        let (editor, changes) = try await editHostedCell(value: 1.239, with: "4.5", decimalPlaces: 2)
+
+        let emittedCells = (changes.last?.change?["row"] as? [String: Any])?["cells"] as? [String: Any]
+        XCTAssertEqual((emittedCells?[numberColumnID] as? NSNumber)?.doubleValue, 4.5)
+        XCTAssertEqual(newRowNumber(editor), 4.5)
+        XCTAssertEqual(firstCellStatus(editor, field: tableFieldID, column: numberColumnID), .valid)
+    }
+}
+
+/// Records a hosted field's events and forwards its changes to the editor, as `FormView` does.
+private final class DPFieldEvents: FieldChangeEvents {
+    private let editor: DocumentEditor
+    private(set) var changes: [FieldChangeData] = []
+    private(set) var focusCount = 0
+    init(_ editor: DocumentEditor) { self.editor = editor }
+    func onChange(event: FieldChangeData) { changes.append(event); editor.onChange(event: event) }
+    func onFocus(event: FieldIdentifier) { focusCount += 1 }
+    func onDecoratorAction(event: FieldIdentifier, action: String) {}
+    func onUpload(event: UploadEvent) {}
 }
 
 /// Captures emitted `Change`s so a test can assert the value the SDK persisted and emitted.
