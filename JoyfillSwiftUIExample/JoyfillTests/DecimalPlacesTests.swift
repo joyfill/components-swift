@@ -851,7 +851,7 @@ final class DecimalPlacesTests: XCTestCase {
 
     /// Edits the first cell of a hosted TableNumberView, built by the real view model, and returns the editor and emitted changes.
     @MainActor
-    private func editHostedCell(value: Double, with text: String, at offset: Int? = nil, decimalPlaces: Int?) async throws -> (DocumentEditor, [Change]) {
+    private func editHostedCell(value: Double?, with text: String, at offset: Int? = nil, decimalPlaces: Int?) async throws -> (DocumentEditor, [Change]) {
         var captured: [Change] = []
         let events = DPChangeCapture { captured.append(contentsOf: $0) }
         let editor = DocumentEditor(
@@ -912,6 +912,40 @@ final class DecimalPlacesTests: XCTestCase {
         XCTAssertEqual((emittedCells?[numberColumnID] as? NSNumber)?.doubleValue, 4.5)
         XCTAssertEqual(newRowNumber(editor), 4.5)
         XCTAssertEqual(firstCellStatus(editor, field: tableFieldID, column: numberColumnID), .valid)
+    }
+
+    // Whole numbers pasted into an empty editor: SwiftUI can send the original text again after it is normalized.
+    private let wholeNumberPastes: [(pasted: String, places: Int, text: String, saved: Double)] = [
+        ("1,234.56", 2, "1234.56", 1234.56),
+        ("9,876.54", 2, "9876.54", 9876.54),
+        ("1,234", 3, "1234", 1234),    // read again, this would be a valid 1.234
+        ("4.567", 2, "4.57", 4.57),    // rounded once
+    ]
+
+    @MainActor
+    func testHostedNumberView_wholeNumberPaste_savesFullValue() async throws {
+        for paste in wholeNumberPastes {
+            let editor = documentEditor(numberFieldDoc(value: nil, decimalPlaces: paste.places))
+            let changes = try await editHostedField(editor, with: paste.pasted, decimalPlaces: paste.places)
+
+            XCTAssertEqual(hostedText, paste.text, "\(paste)")
+            XCTAssertFalse(changes.isEmpty, "\(paste)")
+            XCTAssertTrue(changes.allSatisfy { $0.updateValue?.number == paste.saved }, "\(paste)")
+            XCTAssertEqual(editor.field(fieldID: numberFieldID)?.value?.number, paste.saved, "\(paste)")
+        }
+    }
+
+    @MainActor
+    func testHostedTableNumberView_wholeNumberPaste_savesFullValue() async throws {
+        for paste in wholeNumberPastes {
+            let (editor, changes) = try await editHostedCell(value: nil, with: paste.pasted, decimalPlaces: paste.places)
+
+            let emitted = changes.map { (($0.change?["row"] as? [String: Any])?["cells"] as? [String: Any])?[numberColumnID] as? NSNumber }
+            XCTAssertEqual(hostedText, paste.text, "\(paste)")
+            XCTAssertFalse(emitted.isEmpty, "\(paste)")
+            XCTAssertTrue(emitted.allSatisfy { $0?.doubleValue == paste.saved }, "\(paste)")
+            XCTAssertEqual(newRowNumber(editor), paste.saved, "\(paste)")
+        }
     }
 
     // Two over-limit keystrokes in a row: a rejected one left on screen would make the next look like a paste.
