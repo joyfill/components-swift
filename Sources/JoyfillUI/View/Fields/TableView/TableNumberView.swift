@@ -36,10 +36,9 @@ struct TableNumberView: View {
                     .lineLimit(1)
             }
         } else {
-            TextField("", text: $number)
+            DecimalLimitedTextField(text: $number, decimalPlaces: cellModel.data.decimalPlaces)
                 .accessibilityIdentifier("TabelNumberFieldIdentifier")
                 .padding(.leading, 8)
-                .keyboardType(.decimalPad)
                 .font(.system(size: 15))
                 .onChange(of: number) { _ in
                     updateFieldValue()
@@ -62,7 +61,12 @@ struct TableNumberView: View {
     
     func updateFieldValue() {
         var cellModelData = cellModel.data
-        if !number.isEmpty, let doubleValue = Double(number) {
+        if number.isEmpty {
+            cellModelData.number = nil
+        } else if let places = cellModel.data.decimalPlaces {
+            // Parse + round to the limit; a whole result encodes as an integer, so `0` places yields integer JSON.
+            cellModelData.number = Utility.parseNumber(number, decimalPlaces: places)
+        } else if let doubleValue = Double(number) {
             cellModelData.number = doubleValue
         } else {
             cellModelData.number = nil

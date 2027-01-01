@@ -181,12 +181,29 @@ class ValidationHandler {
         } else if field.fieldType == .collection {
             guard documentEditor.isCollectionFieldEnabled else { return nil }
             return validateCollectionField(field: field, fieldID: fieldID, pageId: pageId, fieldPositionId: fieldPositionId, isFieldRequired: isRequired)
-        } else if !isRequired {
-            return FieldValidity(field: field, status: .valid, pageId: pageId, fieldId: fieldID, fieldPositionId: fieldPositionId)
         } else {
-            let status: ValidationStatus = (field.value.map { !$0.isEmpty } ?? false) ? .valid : .invalid
+            // Required (if any) and the decimal-places limit are independent reasons to be invalid.
+            let requiredOK = !isRequired || (field.value.map { !$0.isEmpty } ?? false)
+            let decimalsOK = !numberFieldViolatesDecimalPlaces(field)
+            let status: ValidationStatus = (requiredOK && decimalsOK) ? .valid : .invalid
             return FieldValidity(field: field, status: status, pageId: pageId, fieldId: fieldID, fieldPositionId: fieldPositionId)
         }
+    }
+
+    // MARK: - Decimal-places flagging
+
+    /// Invalid when a number field's stored value exceeds its `decimalPlaces` limit (required-independent); the value is shown as-is, never rewritten.
+    private func numberFieldViolatesDecimalPlaces(_ field: JoyDocField) -> Bool {
+        guard field.fieldType == .number, let places = field.decimalPlaces,
+              let number = field.value?.number else { return false }
+        return Utility.exceedsDecimalPlaces(number, decimalPlaces: places)
+    }
+
+    /// The per-cell counterpart for number columns in tables and collections.
+    private func numberCellViolatesDecimalPlaces(column: FieldTableColumn, value: ValueUnion?) -> Bool {
+        guard column.type == .number, let places = column.decimalPlaces,
+              let number = value?.number else { return false }
+        return Utility.exceedsDecimalPlaces(number, decimalPlaces: places)
     }
 
     // MARK: - Table Validation
@@ -254,19 +271,13 @@ class ValidationHandler {
                 }
 
                 let isRequired = documentEditor.isCellRequired(columnID: columnID, fieldID: fieldID, rowID: rowID)
+                let requiredOK = !isRequired || requiredCellIsSatisfied(stored: cells[columnID], columnID: columnID,
+                                                                        fieldID: fieldID, rowID: rowID, documentEditor: documentEditor)
+                let decimalsOK = !numberCellViolatesDecimalPlaces(column: column, value: cells[columnID])
 
-                if !isRequired {
-                    cellValidities.append(CellValidity(status: .valid, columnId: columnID, value: cells[columnID]))
-                    continue
-                }
-
-                if requiredCellIsSatisfied(stored: cells[columnID], columnID: columnID,
-                                           fieldID: fieldID, rowID: rowID, documentEditor: documentEditor) {
-                    cellValidities.append(CellValidity(status: .valid, columnId: columnID, value: cells[columnID]))
-                } else {
-                    cellValidities.append(CellValidity(status: .invalid, columnId: columnID, value: cells[columnID]))
-                    isTableValid = false
-                }
+                let cellStatus: ValidationStatus = (requiredOK && decimalsOK) ? .valid : .invalid
+                cellValidities.append(CellValidity(status: cellStatus, columnId: columnID, value: cells[columnID]))
+                if cellStatus == .invalid { isTableValid = false }
             }
 
             let rowStatus: ValidationStatus = cellValidities.allSatisfy({ $0.status == .valid }) ? .valid : .invalid
@@ -352,17 +363,12 @@ class ValidationHandler {
             }
 
             let isRequired = documentEditor.isCellRequired(columnID: columnID, fieldID: fieldID, rowID: rowID)
-            if !isRequired {
-                cellValidities.append(CellValidity(status: .valid, columnId: columnID, value: cells[columnID]))
-                continue
-            }
+            let requiredOK = !isRequired || requiredCellIsSatisfied(stored: cells[columnID], columnID: columnID,
+                                                                    fieldID: fieldID, rowID: rowID, documentEditor: documentEditor)
+            let decimalsOK = !numberCellViolatesDecimalPlaces(column: column, value: cells[columnID])
 
-            if requiredCellIsSatisfied(stored: cells[columnID], columnID: columnID,
-                                       fieldID: fieldID, rowID: rowID, documentEditor: documentEditor) {
-                cellValidities.append(CellValidity(status: .valid, columnId: columnID, value: cells[columnID]))
-            } else {
-                cellValidities.append(CellValidity(status: .invalid, columnId: columnID, value: cells[columnID]))
-            }
+            let cellStatus: ValidationStatus = (requiredOK && decimalsOK) ? .valid : .invalid
+            cellValidities.append(CellValidity(status: cellStatus, columnId: columnID, value: cells[columnID]))
         }
 
         return cellValidities

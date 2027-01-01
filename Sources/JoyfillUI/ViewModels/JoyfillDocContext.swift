@@ -294,8 +294,10 @@ class JoyfillDocContext: EvaluationContext {
                 
                 // Cache the result if successful
                 if case .success(let value) = result {
-                    formulaCache[identifier] = value
-                    return result
+                    // Normalize before caching/returning so dependents read the same value that gets persisted.
+                    let normalized = normalizedFormulaResult(value, forFieldID: identifier)
+                    formulaCache[identifier] = normalized
+                    return .success(normalized)
                 } else {
                     let defaultValue = getDefaultFormulaValue(for: field.fieldType)
                     formulaCache[identifier] = defaultValue
@@ -1597,11 +1599,12 @@ class JoyfillDocContext: EvaluationContext {
                     let result = evaluator.evaluate(node: ast, context: self)
                     
                     if case .success(let value) = result {
-                        // Cache the result
-                        formulaCache[fieldId] = value
-                        
+                        // Normalize once so the cache, dependents and the persisted value all agree.
+                        let normalized = normalizedFormulaResult(value, forFieldID: fieldId)
+                        formulaCache[fieldId] = normalized
+
                         // Update the field value in the document
-                        updateFieldWithFormulaResult(identifier: fieldId, value: value, key: formulaInfo.key)
+                        updateFieldWithFormulaResult(identifier: fieldId, value: normalized, key: formulaInfo.key)
                         updatedCount += 1
                     } else {
                         // Handle evaluation failure
@@ -1673,11 +1676,12 @@ class JoyfillDocContext: EvaluationContext {
                     let result = evaluator.evaluate(node: ast, context: self)
                     
                     if case .success(let value) = result {
-                        // Cache the result
-                        formulaCache[fieldId] = value
-                        
+                        // Normalize once so the cache, dependents and the persisted value all agree.
+                        let normalized = normalizedFormulaResult(value, forFieldID: fieldId)
+                        formulaCache[fieldId] = normalized
+
                         // Update the field value in the document
-                        updateFieldWithFormulaResult(identifier: fieldId, value: value, key: formulaInfo.key)
+                        updateFieldWithFormulaResult(identifier: fieldId, value: normalized, key: formulaInfo.key)
                         updatedCount += 1
                     } else {
                         // Handle evaluation failure
@@ -1807,11 +1811,12 @@ class JoyfillDocContext: EvaluationContext {
                     
                     if case .success(let value) = result {
                         Log("🚀 Formula evaluation successful for \(identifier): \(value)", type: .debug)
-                        // Cache the result
-                        formulaCache[identifier] = value
-                        
+                        // Normalize once so the cache, dependents and the persisted value all agree.
+                        let normalized = normalizedFormulaResult(value, forFieldID: identifier)
+                        formulaCache[identifier] = normalized
+
                         // Update the field's value in the document
-                        updateFieldWithFormulaResult(identifier: identifier, value: value, key: formulaInfo.key)
+                        updateFieldWithFormulaResult(identifier: identifier, value: normalized, key: formulaInfo.key)
                     } else {
                         Log("🔧 Formula evaluation failed for field \(identifier): \(result)", type: .warning)
 
@@ -1947,10 +1952,21 @@ class JoyfillDocContext: EvaluationContext {
         }
     }
     
+    /// Rounds a number field's formula result to its `decimalPlaces` limit, matching typed entry, so the
+    /// cached value, the value returned to dependent formulas, and the persisted value all agree. Normalize
+    /// a result with this before caching it; non-number results and fields without a limit are unchanged.
+    private func normalizedFormulaResult(_ value: FormulaValue, forFieldID identifier: String) -> FormulaValue {
+        guard case .number(let number) = value,
+              let field = docProvider?.field(fieldID: identifier),
+              field.fieldType == .number,
+              let places = field.decimalPlaces else { return value }
+        return .number(Utility.roundToDecimalPlaces(number, places))
+    }
+
     /// Updates a field's value based on a formula evaluation result
     /// - Parameters:
     ///   - identifier: The field identifier
-    ///   - value: The formula result value
+    ///   - value: The formula result value (already normalized via `normalizedFormulaResult`)
     ///   - key: The field property to update (e.g., "value", "hidden", etc.)
     private func updateFieldWithFormulaResult(identifier: String, value: FormulaValue, key: String = "value") {
         Log("🔧 updateFieldWithFormulaResult called for \(identifier) with value: \(value) and key: \(key)", type: .debug)
@@ -1963,7 +1979,7 @@ class JoyfillDocContext: EvaluationContext {
             Log("⚠️ Field \(identifier) not found for formula result update", type: .warning)
             return
         }
-        
+
         // Convert FormulaValue to ValueUnion with field type context
         let valueUnion = convertFormulaValueToValueUnion(value, fieldType: field.fieldType)
         Log("🔧 Converted to ValueUnion: \(valueUnion)", type: .debug)

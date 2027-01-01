@@ -1028,6 +1028,7 @@ extension DocumentEditor {
         case .number:
             let model = NumberDataModel(fieldIdentifier: fieldIdentifier,
                                         number: fieldData?.value?.number,
+                                        decimalPlaces: fieldData?.decimalPlaces,
                                         mode: fieldEditMode,
                                         fieldHeaderModel: fieldHeaderModel)
             

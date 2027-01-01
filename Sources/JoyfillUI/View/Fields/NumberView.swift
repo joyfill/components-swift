@@ -12,6 +12,8 @@ struct NumberView: View {
     @State private var displayText: String = ""
     @State private var lastModelValue: Double?
     @State private var debounceTask: Task<Void, Never>?
+    // Set on a real edit; keeps an untouched value from being rounded or committed.
+    @State private var hasEdited: Bool = false
 
     public init(numberDataModel: NumberDataModel, eventHandler: FieldChangeEvents) {
         self.numberDataModel = numberDataModel
@@ -36,10 +38,8 @@ struct NumberView: View {
         let textBinding = Binding<String>(
             get: { displayText },
             set: { newValue in
-                // Only update if really changing to avoid triggering unnecessary redraws
-                if displayText != newValue {
-                    displayText = newValue
-                }
+                displayText = newValue
+                hasEdited = true
             }
         )
 
@@ -48,11 +48,10 @@ struct NumberView: View {
                 eventHandler.onDecoratorAction(event: numberDataModel.fieldIdentifier, action: decorator.action ?? "")
             }
             // Use the custom binding for more controlled updates
-            TextField("", text: textBinding)
+            DecimalLimitedTextField(text: textBinding, decimalPlaces: numberDataModel.decimalPlaces)
                 .accessibilityIdentifier("Number")
                 .disabled(numberDataModel.mode == .readonly)
                 .padding(.horizontal, 10)
-                .keyboardType(.decimalPad)
                 .frame(minHeight: 40)
                 .cornerRadius(10)
                 .fieldBorder(isFocused: navigationFocusFieldId == numberDataModel.fieldIdentifier.fieldID)
@@ -61,7 +60,11 @@ struct NumberView: View {
                     if focused {
                         eventHandler.onFocus(event: numberDataModel.fieldIdentifier)
                     } else {
-                        updateFieldValue()
+                        // Limited field: commit only a real edit so an untouched value isn't rewritten; no-limit field commits on blur as before.
+                        if numberDataModel.decimalPlaces == nil || hasEdited {
+                            updateFieldValue()
+                        }
+                        hasEdited = false
                     }
                 }
                 .onChange(of: displayText) { newValue in
@@ -76,6 +79,7 @@ struct NumberView: View {
                 displayText = formatNumber(numberDataModel.number)
             }
             lastModelValue = numberDataModel.number
+            hasEdited = false
         }
         .onChange(of: navigationFocusFieldId) { newValue in
             if newValue == numberDataModel.fieldIdentifier.fieldID {
@@ -91,13 +95,23 @@ struct NumberView: View {
                     displayText = newFormatted
                 }
                 lastModelValue = newValue
+                hasEdited = false
             }
         }
     }
 
     private func updateFieldValue() {
         let newValue: ValueUnion
-        if !displayText.isEmpty, let doubleValue = Double(displayText) {
+        if displayText.isEmpty {
+            newValue = ValueUnion.null
+        } else if let places = numberDataModel.decimalPlaces {
+            // Parse + round to the limit; a whole result encodes as an integer, so `0` places yields integer JSON.
+            if let parsed = Utility.parseNumber(displayText, decimalPlaces: places) {
+                newValue = ValueUnion.double(parsed)
+            } else {
+                newValue = ValueUnion.null
+            }
+        } else if let doubleValue = Double(displayText) {
             newValue = ValueUnion.double(doubleValue)
         } else {
             newValue = ValueUnion.null
@@ -119,3 +133,24 @@ struct NumberView: View {
     }
 }
 
+/// Number text field shared by the number field and table cell; applies the `decimalPlaces` limit as the user types or pastes.
+struct DecimalLimitedTextField: View {
+    @Binding var text: String
+    let decimalPlaces: Int?
+    // Typed text that was rejected or rewritten; set briefly so the field redraws with the accepted text.
+    @State private var uncorrectedText: String?
+
+    var body: some View {
+        TextField("", text: Binding(get: { uncorrectedText ?? text }, set: accept))
+            .keyboardType(decimalPlaces == 0 ? .numberPad : .decimalPad)
+            .onChange(of: uncorrectedText) { _ in uncorrectedText = nil }
+    }
+
+    private func accept(_ newValue: String) {
+        // Ignore SwiftUI's echo of the current or just-corrected text; only filter a real edit.
+        guard newValue != text, newValue != uncorrectedText else { return }
+        let accepted = Utility.acceptNumberEdit(newValue, previous: text, decimalPlaces: decimalPlaces)
+        if accepted != text { text = accepted }
+        if accepted != newValue { uncorrectedText = newValue }
+    }
+}
