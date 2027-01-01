@@ -269,6 +269,11 @@ final class DecimalPlacesTests: XCTestCase {
         XCTAssertEqual(Utility.acceptNumberEdit("1.234", previous: "1234", decimalPlaces: 2), "1234")
     }
 
+    func testAcceptNumberEdit_emptyTextClears() {
+        XCTAssertEqual(Utility.acceptNumberEdit("", previous: "123", decimalPlaces: 2), "")
+        XCTAssertEqual(Utility.acceptNumberEdit("", previous: "123", decimalPlaces: 0), "")
+    }
+
     func testAcceptNumberEdit_deletionOfOverLimitValueIsAllowed() {
         // A stored value already past the limit must stay deletable.
         XCTAssertEqual(Utility.acceptNumberEdit("1.239", previous: "1.2399", decimalPlaces: 2), "1.23")
@@ -806,7 +811,7 @@ final class DecimalPlacesTests: XCTestCase {
     /// Text shown by the hosted field after the last edit, before leaving it.
     private var hostedText: String?
 
-    /// Hosts `view`, types `text` one character at a time from cursor `offset` (or pastes it over the whole text when nil), then leaves the field.
+    /// Hosts `view`, types `text` one character at a time from cursor `offset` (or pastes it over the whole text when nil; empty deletes it), then leaves the field.
     @MainActor
     private func insertAndBlur<Content: View>(in view: Content, _ text: String, at offset: Int?) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -828,7 +833,7 @@ final class DecimalPlacesTests: XCTestCase {
             }
         } else {
             textField.selectAll(nil)
-            textField.insertText(text)
+            if text.isEmpty { textField.deleteBackward() } else { textField.insertText(text) }
             try await settle()
         }
         hostedText = textField.text
@@ -946,6 +951,26 @@ final class DecimalPlacesTests: XCTestCase {
             XCTAssertTrue(emitted.allSatisfy { $0?.doubleValue == paste.saved }, "\(paste)")
             XCTAssertEqual(newRowNumber(editor), paste.saved, "\(paste)")
         }
+    }
+
+    @MainActor
+    func testHostedNumberView_selectAllDelete_clearsValue() async throws {
+        let editor = documentEditor(numberFieldDoc(value: 123, decimalPlaces: 2))
+        let changes = try await editHostedField(editor, with: "", decimalPlaces: 2)
+
+        XCTAssertEqual(hostedText, "")
+        XCTAssertFalse(changes.isEmpty)
+        XCTAssertTrue(changes.allSatisfy { $0.updateValue == .null })
+        XCTAssertNil(editor.field(fieldID: numberFieldID)?.value?.number)
+    }
+
+    @MainActor
+    func testHostedTableNumberView_selectAllDelete_clearsValue() async throws {
+        let (editor, changes) = try await editHostedCell(value: 123, with: "", decimalPlaces: 2)
+
+        XCTAssertEqual(hostedText, "")
+        XCTAssertFalse(changes.isEmpty)
+        XCTAssertNil(newRowNumber(editor))
     }
 
     // Two over-limit keystrokes in a row: a rejected one left on screen would make the next look like a paste.

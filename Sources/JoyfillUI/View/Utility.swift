@@ -47,7 +47,8 @@ class Utility {
 
     /// Accepts a number edit: a single-character keystroke is filtered live, or rejected when it would exceed the limit (a typed comma is a decimal point); a whole-string insertion (paste) strips thousands commas from a properly grouped number, else treats a lone comma as a decimal point, then rounds once, or rejects (returns `previous`). A limitless field passes through.
     static func acceptNumberEdit(_ proposed: String, previous: String, decimalPlaces: Int?) -> String {
-        guard let places = decimalPlaces else { return proposed }
+        // No limit, or the text was cleared: nothing to enforce.
+        guard let places = decimalPlaces, !proposed.isEmpty else { return proposed }
         if isSingleCharacterEdit(from: previous, to: proposed) {
             let filtered = enforceDecimalPlaces(proposed, decimalPlaces: places)
             // Reject an insertion the filter would trim, so existing digits are never dropped; deletions always apply.
