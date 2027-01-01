@@ -38,15 +38,8 @@ struct NumberView: View {
         let textBinding = Binding<String>(
             get: { displayText },
             set: { newValue in
-                // Ignore SwiftUI's echo of the current text on focus; only filter a real edit.
-                guard newValue != displayText else { return }
-                // Keystroke filters live; a paste is parsed and rounded once, or rejected; no-limit passes through.
-                let accepted = Utility.acceptNumberEdit(newValue, previous: displayText, decimalPlaces: numberDataModel.decimalPlaces)
-                // Only update if really changing to avoid triggering unnecessary redraws
-                if displayText != accepted {
-                    displayText = accepted
-                    hasEdited = true
-                }
+                displayText = newValue
+                hasEdited = true
             }
         )
 
@@ -55,11 +48,10 @@ struct NumberView: View {
                 eventHandler.onDecoratorAction(event: numberDataModel.fieldIdentifier, action: decorator.action ?? "")
             }
             // Use the custom binding for more controlled updates
-            TextField("", text: textBinding)
+            DecimalLimitedTextField(text: textBinding, decimalPlaces: numberDataModel.decimalPlaces)
                 .accessibilityIdentifier("Number")
                 .disabled(numberDataModel.mode == .readonly)
                 .padding(.horizontal, 10)
-                .keyboardType(numberDataModel.decimalPlaces == 0 ? .numberPad : .decimalPad)
                 .frame(minHeight: 40)
                 .cornerRadius(10)
                 .fieldBorder(isFocused: navigationFocusFieldId == numberDataModel.fieldIdentifier.fieldID)
@@ -141,3 +133,24 @@ struct NumberView: View {
     }
 }
 
+/// Number text field shared by the number field and table cell; applies the `decimalPlaces` limit as the user types or pastes.
+struct DecimalLimitedTextField: View {
+    @Binding var text: String
+    let decimalPlaces: Int?
+    // Typed text that was rejected or rewritten; set briefly so the field redraws with the accepted text.
+    @State private var uncorrectedText: String?
+
+    var body: some View {
+        TextField("", text: Binding(get: { uncorrectedText ?? text }, set: accept))
+            .keyboardType(decimalPlaces == 0 ? .numberPad : .decimalPad)
+            .onChange(of: uncorrectedText) { _ in uncorrectedText = nil }
+    }
+
+    private func accept(_ newValue: String) {
+        // Ignore SwiftUI's echo of the current or just-corrected text; only filter a real edit.
+        guard newValue != text, newValue != uncorrectedText else { return }
+        let accepted = Utility.acceptNumberEdit(newValue, previous: text, decimalPlaces: decimalPlaces)
+        if accepted != text { text = accepted }
+        if accepted != newValue { uncorrectedText = newValue }
+    }
+}

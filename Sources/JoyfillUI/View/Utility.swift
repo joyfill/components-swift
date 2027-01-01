@@ -45,11 +45,13 @@ class Utility {
         return result
     }
 
-    /// Accepts a number edit: a single-character keystroke keeps live filtering (a typed comma is a decimal point); a whole-string insertion (paste) strips thousands commas from a properly grouped number, else treats a lone comma as a decimal point, then rounds once, or rejects (returns `previous`). A limitless field passes through.
+    /// Accepts a number edit: a single-character keystroke is filtered live, or rejected when it would exceed the limit (a typed comma is a decimal point); a whole-string insertion (paste) strips thousands commas from a properly grouped number, else treats a lone comma as a decimal point, then rounds once, or rejects (returns `previous`). A limitless field passes through.
     static func acceptNumberEdit(_ proposed: String, previous: String, decimalPlaces: Int?) -> String {
         guard let places = decimalPlaces else { return proposed }
         if isSingleCharacterEdit(from: previous, to: proposed) {
-            return enforceDecimalPlaces(proposed, decimalPlaces: places)
+            let filtered = enforceDecimalPlaces(proposed, decimalPlaces: places)
+            // Reject an insertion the filter would trim, so existing digits are never dropped; deletions always apply.
+            return filtered != proposed && proposed.count >= previous.count ? previous : filtered
         }
         // Paste: a grouped number's commas are thousands separators and drop out; otherwise a lone comma is a decimal point.
         let candidate = isProperlyGroupedNumber(proposed) ? proposed.replacingOccurrences(of: ",", with: "") : proposed

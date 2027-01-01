@@ -262,6 +262,18 @@ final class DecimalPlacesTests: XCTestCase {
         XCTAssertEqual(Utility.acceptNumberEdit("6.555", previous: "6.55", decimalPlaces: 2), "6.55")
     }
 
+    func testAcceptNumberEdit_overLimitKeystrokeKeepsPreviousValue() {
+        XCTAssertEqual(Utility.acceptNumberEdit("1.234", previous: "1234", decimalPlaces: 0), "1234")
+        XCTAssertEqual(Utility.acceptNumberEdit("12.734", previous: "12.34", decimalPlaces: 2), "12.34")
+        XCTAssertEqual(Utility.acceptNumberEdit("1.2.34", previous: "12.34", decimalPlaces: 2), "12.34")
+        XCTAssertEqual(Utility.acceptNumberEdit("1.234", previous: "1234", decimalPlaces: 2), "1234")
+    }
+
+    func testAcceptNumberEdit_deletionOfOverLimitValueIsAllowed() {
+        // A stored value already past the limit must stay deletable.
+        XCTAssertEqual(Utility.acceptNumberEdit("1.239", previous: "1.2399", decimalPlaces: 2), "1.23")
+    }
+
     func testAcceptNumberEdit_noLimitGroupingNotApplied() {
         // A limitless field passes input through unchanged; grouping only applies when a limit is set.
         XCTAssertEqual(Utility.acceptNumberEdit("1,234.56", previous: "", decimalPlaces: nil), "1,234.56")
@@ -791,9 +803,12 @@ final class DecimalPlacesTests: XCTestCase {
 
     // MARK: - Hosted editors: edits through the real text field
 
-    /// Hosts `view`, replaces its text field's whole text with `text` in one insertion, then leaves the field.
+    /// Text shown by the hosted field after the last edit, before leaving it.
+    private var hostedText: String?
+
+    /// Hosts `view`, types `text` one character at a time from cursor `offset` (or pastes it over the whole text when nil), then leaves the field.
     @MainActor
-    private func replaceTextAndBlur<Content: View>(in view: Content, with text: String) async throws {
+    private func insertAndBlur<Content: View>(in view: Content, _ text: String, at offset: Int?) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: view)
@@ -804,29 +819,39 @@ final class DecimalPlacesTests: XCTestCase {
         let textField = try XCTUnwrap(firstTextField(in: window))
         XCTAssertTrue(textField.becomeFirstResponder())
         try await settle()
-        textField.selectAll(nil)
-        textField.insertText(text)
-        try await settle()
+        if let offset = offset {
+            let cursor = try XCTUnwrap(textField.position(from: textField.beginningOfDocument, offset: offset))
+            textField.selectedTextRange = textField.textRange(from: cursor, to: cursor)
+            for character in text {
+                textField.insertText(String(character))
+                try await settle()
+            }
+        } else {
+            textField.selectAll(nil)
+            textField.insertText(text)
+            try await settle()
+        }
+        hostedText = textField.text
         XCTAssertTrue(textField.resignFirstResponder())
         try await settle()
     }
 
     /// Edits a hosted NumberView and returns the changes it emitted.
     @MainActor
-    private func editHostedField(_ editor: DocumentEditor, with text: String, decimalPlaces: Int?) async throws -> [FieldChangeData] {
+    private func editHostedField(_ editor: DocumentEditor, with text: String, at offset: Int? = nil, decimalPlaces: Int?) async throws -> [FieldChangeData] {
         let events = DPFieldEvents(editor)
         let model = NumberDataModel(fieldIdentifier: FieldIdentifier(fieldID: numberFieldID, pageID: pageID, fileID: fileID),
                                     number: editor.field(fieldID: numberFieldID)?.value?.number,
                                     decimalPlaces: decimalPlaces,
                                     mode: .fill)
-        try await replaceTextAndBlur(in: NumberView(numberDataModel: model, eventHandler: events), with: text)
+        try await insertAndBlur(in: NumberView(numberDataModel: model, eventHandler: events), text, at: offset)
         XCTAssertEqual(events.focusCount, 1)
         return events.changes
     }
 
     /// Edits the first cell of a hosted TableNumberView, built by the real view model, and returns the editor and emitted changes.
     @MainActor
-    private func editHostedCell(value: Double, with text: String, decimalPlaces: Int?) async throws -> (DocumentEditor, [Change]) {
+    private func editHostedCell(value: Double, with text: String, at offset: Int? = nil, decimalPlaces: Int?) async throws -> (DocumentEditor, [Change]) {
         var captured: [Change] = []
         let events = DPChangeCapture { captured.append(contentsOf: $0) }
         let editor = DocumentEditor(
@@ -836,7 +861,7 @@ final class DecimalPlacesTests: XCTestCase {
                                          validateSchema: false))
         let viewModel = tableViewModel(editor)
         var cell = try XCTUnwrap(viewModel.tableDataModel.cellModels.first?.cells.first)
-        try await replaceTextAndBlur(in: TableNumberView(cellModel: Binding(get: { cell }, set: { cell = $0 })), with: text)
+        try await insertAndBlur(in: TableNumberView(cellModel: Binding(get: { cell }, set: { cell = $0 })), text, at: offset)
         return (editor, captured)
     }
 
@@ -887,6 +912,48 @@ final class DecimalPlacesTests: XCTestCase {
         XCTAssertEqual((emittedCells?[numberColumnID] as? NSNumber)?.doubleValue, 4.5)
         XCTAssertEqual(newRowNumber(editor), 4.5)
         XCTAssertEqual(firstCellStatus(editor, field: tableFieldID, column: numberColumnID), .valid)
+    }
+
+    // Two over-limit keystrokes in a row: a rejected one left on screen would make the next look like a paste.
+    private let overLimitKeystrokes: [(value: Double, text: String, typed: String, offset: Int, places: Int)] = [
+        (1234, "1234", "..", 1, 0),    // separator in the middle of an integer
+        (12.34, "12.34", "78", 3, 2),  // digit at the start of a full fraction
+        (12.34, "12.34", "78", 5, 2),  // digit at the end of a full fraction
+    ]
+
+    @MainActor
+    func testHostedNumberView_overLimitKeystroke_keepsExistingDigits() async throws {
+        for edit in overLimitKeystrokes {
+            let editor = documentEditor(numberFieldDoc(value: edit.value, decimalPlaces: edit.places))
+            let changes = try await editHostedField(editor, with: edit.typed, at: edit.offset, decimalPlaces: edit.places)
+
+            XCTAssertEqual(hostedText, edit.text, "\(edit)")
+            XCTAssertTrue(changes.isEmpty, "\(edit)")
+            XCTAssertEqual(editor.field(fieldID: numberFieldID)?.value?.number, edit.value, "\(edit)")
+        }
+    }
+
+    @MainActor
+    func testHostedTableNumberView_overLimitKeystroke_keepsExistingDigits() async throws {
+        for edit in overLimitKeystrokes {
+            let (editor, changes) = try await editHostedCell(value: edit.value, with: edit.typed, at: edit.offset, decimalPlaces: edit.places)
+
+            XCTAssertEqual(hostedText, edit.text, "\(edit)")
+            XCTAssertTrue(changes.isEmpty, "\(edit)")
+            XCTAssertEqual(newRowNumber(editor), edit.value, "\(edit)")
+        }
+    }
+
+    @MainActor
+    func testHostedEditors_middleKeystrokeWithinLimit_isSaved() async throws {
+        let fieldEditor = documentEditor(numberFieldDoc(value: 12.3, decimalPlaces: 2))
+        let fieldChanges = try await editHostedField(fieldEditor, with: "7", at: 3, decimalPlaces: 2)
+        XCTAssertEqual(fieldChanges.last?.updateValue?.number, 12.73)
+        XCTAssertEqual(fieldEditor.field(fieldID: numberFieldID)?.value?.number, 12.73)
+
+        let (cellEditor, cellChanges) = try await editHostedCell(value: 12.3, with: "7", at: 3, decimalPlaces: 2)
+        XCTAssertFalse(cellChanges.isEmpty)
+        XCTAssertEqual(newRowNumber(cellEditor), 12.73)
     }
 }
 

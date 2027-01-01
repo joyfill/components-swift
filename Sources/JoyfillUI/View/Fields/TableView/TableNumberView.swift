@@ -36,10 +36,9 @@ struct TableNumberView: View {
                     .lineLimit(1)
             }
         } else {
-            TextField("", text: numberBinding)
+            DecimalLimitedTextField(text: $number, decimalPlaces: cellModel.data.decimalPlaces)
                 .accessibilityIdentifier("TabelNumberFieldIdentifier")
                 .padding(.leading, 8)
-                .keyboardType(cellModel.data.decimalPlaces == 0 ? .numberPad : .decimalPad)
                 .font(.system(size: 15))
                 .onChange(of: number) { _ in
                     updateFieldValue()
@@ -60,20 +59,6 @@ struct TableNumberView: View {
         }
     }
     
-    /// Binding that enforces the column's decimal-places limit at entry when one is set.
-    private var numberBinding: Binding<String> {
-        Binding<String>(
-            get: { number },
-            set: { newValue in
-                // Ignore SwiftUI's echo of the current text on focus; only filter a real edit.
-                guard newValue != number else { return }
-                // Keystroke filters live; a paste is parsed and rounded once, or rejected; no-limit passes through.
-                let accepted = Utility.acceptNumberEdit(newValue, previous: number, decimalPlaces: cellModel.data.decimalPlaces)
-                if number != accepted { number = accepted }
-            }
-        )
-    }
-
     func updateFieldValue() {
         var cellModelData = cellModel.data
         if number.isEmpty {
